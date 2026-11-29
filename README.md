@@ -91,8 +91,9 @@ API 版不需要哨兵、不需要定时任务——请求是调用方主动发�
 | `启动云笔记工具-自动答题.bat` | 上面那条 + 自动答题：调 `launch-auto.ps1`，再拉起 `codex-wake.ps1`（队列里有新任务就叫 Codex 写稿；失败时按 `templates/failure-template.html` 出一页说明）；`/dry` 只打印动作 |
 | `启动云笔记工具-图片唤醒.bat` | 上面那条 + 图片唤醒：跑 `wake_on_image.py`，按图片 md5 精确匹配 `.workbuddy/wake_refs.json`，命中后由 `wake_workbuddy.py` 唤醒本机助手；`/dry`、`/probe`（只做输入框定位自检） |
 | `启动云笔记工具-笔记唤醒.bat` | 上面那条 + 笔记唤醒：跑 `wake_on_note.py`，**每条新笔记都唤醒**；执行器同上；`/dry`、`/probe` |
-| `启动云笔记工具-笔记答题.bat` | 不依赖唤醒：命令行把「扫云笔记 → 读图 → 调 DeepSeek → 写 `output/*.md`」一次做完；选项见下 |
-| `pipeline/scripts/note_answer.py` | 上一条的编排器：拉服务、扫云笔记、拼提示词、调 harness 或 HTTP 接口、逐条落 Markdown |
+| `启动云笔记工具-笔记答题.bat` | **一键自动答题（常驻）**：先确保 8088/9222/单 watcher 在跑，再跑 `note_answer.py --watch`；每条笔记走「读图 → 写稿 → `render --check` → `publish`」，成品 `output/<编号> <概述>.html`。详见「笔记答题.bat 会做什么」 |
+| `pipeline/scripts/note_answer.py` | 上一条的编排器：扫 `input/`、拼提示词、调 DSH 或 HTTP 接口、最多 3 次改写、发布并记账 |
+| `pipeline/scripts/chem_draw.py` | 化学结构图：一条命令把 SMILES / 反应式画成键线式 PNG（需系统 Python 3.14 的 RDKit），供答题时嵌图 |
 | `launch-auto.ps1` / `codex-wake.ps1` / `templates/failure-template.html` | 自动答题的 PowerShell 实现：前者补充启动、后者是队列驱动的答题器（锁、退避、并行、超时都在这），模板是失败时的占位成品 |
 | `pipeline/scripts/wake_on_image.py` / `wake_on_note.py` / `wake_workbuddy.py` | 唤醒链路三件套：两个检测器 + 一个执行器（定位目标客户端输入框并投递） |
 | `start.sh` | Linux / macOS 一键启动（同上，容器里自动带 `--no-sandbox` 等）；`--watch` / `--status` / `--stop` |
@@ -192,28 +193,57 @@ logs/       watch-YYYY-MM-DD.log（按天）
 input/      从云端下载回来的笔记目录
 ```
 
-### 用 DeepSeek harness 一次性答题
+### 笔记答题.bat 会做什么
 
-`启动云笔记工具-笔记答题.bat` 是唯一完全不依赖界面自动化的答题入口：跑完一轮就退出，适合定时触发或在改完题后手动补一批。
+双击就是一条常驻流水线，全程不碰界面、不需要人守着。
+
+**启动阶段**
+
+1. 8088 / 9222 没在监听就拉起来：`serve.js` 静态服务、带远程调试端口的 Chrome；
+2. 只启动**一个** `node html2note.js --watch --check-cloud --interval 1000`。云端扫描
+   （`config.json` 里 `cloud.intervalMs`，默认 10 秒）与 `output/` 扫描（1 秒）由同一进程负责，
+   避免两个进程抢同一个浏览器页；
+3. 最多等 15 秒确认两个端口就绪。栈起来了就给 Python 传 `/no-cloud /no-upload`
+   （云端与上传归 watcher）；没起来就只传 `/watch`，由 Python 自己做云端扫描与上传。
+
+**答题阶段**（`pipeline/scripts/note_answer.py --watch`）
+
+4. 每秒看一次 `input/`。`resources.json` 存在且能解析才算下载完整——半截目录不会被动，
+   也不用等固定秒数；
+5. 优先取名字含 `DS` 的子目录（不分大小写），没有才回退到 `input/` 本身，并在日志里说明原因；
+6. 已出现在 `cloud-seen.json`、`wake_note_seen.json`、`uploaded.json`、`answer-ledger.json`
+   任一记录里的笔记直接跳过（这里只写最后那本台账）；
+7. 同一系列（`ds 140` 与 `ds 140.1` 算系列 140）共用一次 DSH 会话、一次只跑一条；无编号的各自独立；
+8. 模型只负责写 Markdown 草稿，脚本接着跑 `render --check`（最多重写 3 次）与 `publish`，
+   成品是 `output/<编号> <概述>.html`——编号取 `ds` 后面那个数字（不带 `ds`、不补零），
+   概述由模型在草稿第二行的 `<!-- 概述: … -->` 里给出，两者用一个空格连接，文件名不带「答案」字样；
+9. 3 次仍不过，就发一页内置的「无法作答」说明，**保证每条笔记都留一个 HTML**，不会静默跳过；
+10. 新 HTML 由 html2note 转成 PDF 上传回云笔记；脚本自己的台账记「笔记 → HTML」。
+
+这个 bat 不修改 toolbox 启动器：原来的 Launcher、目录结构与配置都原样保留，它只是伴生脚本。
+
+**常用参数**（转发给 `note_answer.py`）
 
 ```bat
-启动云笔记工具-笔记答题.bat                :: 默认：最多答 3 条还没有答案的笔记
-启动云笔记工具-笔记答题.bat /all           :: 还没答案的全部答完
-启动云笔记工具-笔记答题.bat /limit 5       :: 本次最多 5 条
-启动云笔记工具-笔记答题.bat /engine api    :: 不跑本地 harness，改调 OpenAI 兼容 HTTP 接口
-启动云笔记工具-笔记答题.bat /no-cloud      :: 不扫云笔记，只处理 input\ 里已有的
-启动云笔记工具-笔记答题.bat /cloud-all     :: 首次全量回填（把历史笔记都拉下来）
-启动云笔记工具-笔记答题.bat /force         :: 已有答案的也重答
-启动云笔记工具-笔记答题.bat /no-start      :: 不自动拉起 8088 / 9222
-启动云笔记工具-笔记答题.bat /dry           :: 只打印计划：不调模型、不写 output（但仍会扫一轮云笔记）
+启动云笔记工具-笔记答题.bat                 :: 默认常驻：/watch，轮流答 input 里的新笔记
+启动云笔记工具-笔记答题.bat /once            :: 只跑一轮就退出
+启动云笔记工具-笔记答题.bat /limit 5         :: 本轮最多答 5 条
+启动云笔记工具-笔记答题.bat /only 144        :: 只答标题/目录名含 144 的
+启动云笔记工具-笔记答题.bat /engine api      :: 不跑本地 DSH，改调 OpenAI 兼容 HTTP 接口
+启动云笔记工具-笔记答题.bat /no-cloud        :: 不扫云笔记，只处理 input\ 里已有的
+启动云笔记工具-笔记答题.bat /cloud-all       :: 首次全量回填（把历史笔记都拉下来）
+启动云笔记工具-笔记答题.bat /force           :: 已有答案的也重答
+启动云笔记工具-笔记答题.bat /no-upload       :: 本轮不转 PDF、不上传
+启动云笔记工具-笔记答题.bat /no-start        :: 不自动拉起 8088 / 9222
+启动云笔记工具-笔记答题.bat /dry             :: 只打印计划：不调模型、不写文件
 启动云笔记工具-笔记答题.bat /help
 ```
 
-Key 的读取顺序：`DEEPSEEK_API_KEY` → `<root>\.workbuddy\deepseek.key` → `<root>\config.api.key`。都没有时会明确提示；默认的 harness 引擎仍会尝试用 DSH 已保存的凭据。
+Key 的读取顺序：`DEEPSEEK_API_KEY` → `<root>\.workbuddy\deepseek.key` → `<root>\config.api.key`。
+都没有时会明确提示；默认的 DSH 引擎仍会尝试用已保存的凭据。
 
-**它只写 Markdown，不写 HTML。** 因为 `output/` 里的 HTML 会被 html2note 立刻转 PDF 传上云笔记，没人工复核的内容不该走那条链路。复核之后再 `render --check` → `publish`。
-
-它和上面两个「唤醒」脚本是两套东西：这条链路全程命令行 + API，不碰界面，因此**不受深色主题和客户端限制**。
+它与两个「唤醒」脚本是两套东西：那两条靠界面自动化把消息投给本机助手，这条全程命令行 + API，
+不依赖客户端窗口，因此也不受主题、输入框定位这些因素影响。
 
 ### 这些脚本会匹配哪些笔记、怎么自动作答
 
@@ -249,7 +279,7 @@ Key 的读取顺序：`DEEPSEEK_API_KEY` → `<root>\.workbuddy\deepseek.key` �
 
 | 链路 | 产物 | 会不会自动上云 |
 | --- | --- | --- |
-| Codex 自动答题 | `output/<label>_答案横版.html`（已过 `render --check`） | 会：html2note 立刻转 PDF 上传 |
+| Codex 自动答题 | `output/<编号> <概述>.html`（已过 `render --check`） | 会：html2note 立刻转 PDF 上传 |
 | 两个唤醒脚本 | 同上，由被唤醒的助手按 `AGENTS.md` 走完 publish | 会 |
 | 笔记答题（DeepSeek） | `output/<label>_回答.md` | **不会**：只落 Markdown，复核后再 `render --check` → `publish` |
 
