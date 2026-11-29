@@ -69,16 +69,17 @@ cp web-toolbox/config.local.example.js web-toolbox/config.local.js
 ```
 
 最后那环里「**谁来读题作答**」不在代码里——`tools/answer-pipeline/` 只做作答之后的渲染、校验与发布。
-这部分由两份提示词之一来定义，按「答题者自己能不能跑命令」二选一：
+这部分由三份提示词之一来定义，按答题者的形态三选一：
 
 | 答题者 | 用哪份 | 它负责到哪一步 |
 | --- | --- | --- |
 | 本机 Agent（有文件系统与命令权限） | [`docs/answer-pipeline-prompt.md`](docs/answer-pipeline-prompt.md) | 读图 → 写稿 → `render --check` → `publish` → `done` 全流程 |
+| 本机 Codex CLI | [`docs/answer-pipeline-prompt-codex.md`](docs/answer-pipeline-prompt-codex.md) | 同上，另含搜索规则与 Codex 的启动方式 |
 | 通过 API 密钥调用的模型（单次请求、无文件系统） | [`docs/answer-pipeline-prompt-api.md`](docs/answer-pipeline-prompt-api.md) | 只读图 → 产 Markdown 草稿；渲染与发布由调用方程序做 |
 
-API 版不需要哨兵、不需要定时任务——请求是调用方主动发的，没有"等人来叫"这一环；
-篇幅也改由字数预算自估（模型看不到渲染结果），超页时由调用方把 `render` 的
-「需压掉 N 行」回传，做第二次纯文本压缩。
+API 版不需要哨兵、不需要定时任务——请求是调用方主动发的，没有"等人来叫"这一环。
+三份的命名与版面规则保持一致：草稿与成品都叫 `<编号> <概述>`，跨页没有上限，
+长题自然跨页，不必为收进单页删内容。
 
 ## 目录
 
@@ -91,7 +92,7 @@ API 版不需要哨兵、不需要定时任务——请求是调用方主动发�
 | `启动云笔记工具-自动答题.bat` | 上面那条 + 自动答题：调 `launch-auto.ps1`，再拉起 `codex-wake.ps1`（队列里有新任务就叫 Codex 写稿；失败时按 `templates/failure-template.html` 出一页说明）；`/dry` 只打印动作 |
 | `启动云笔记工具-图片唤醒.bat` | 上面那条 + 图片唤醒：跑 `wake_on_image.py`，按图片 md5 精确匹配 `.workbuddy/wake_refs.json`，命中后由 `wake_workbuddy.py` 唤醒本机助手；`/dry`、`/probe`（只做输入框定位自检） |
 | `启动云笔记工具-笔记唤醒.bat` | 上面那条 + 笔记唤醒：跑 `wake_on_note.py`，**每条新笔记都唤醒**；执行器同上；`/dry`、`/probe` |
-| `启动云笔记工具-笔记答题.bat` | **一键自动答题（常驻）**：先确保 8088/9222/单 watcher 在跑，再跑 `note_answer.py --watch`；每条笔记走「读图 → 写稿 → `render --check` → `publish`」，成品 `output/<编号> <概述>.html`。详见「笔记答题.bat 会做什么」 |
+| `启动云笔记工具-笔记答题.bat` | **一键自动答题（常驻，推荐）**：先确保 8088/9222/单 watcher 在跑，再跑 `note_answer.py --watch`；每条笔记走「读图 → 写稿 → `render --check` → `publish`」，成品 `output/<编号> <概述>.html`。详见「笔记答题.bat 会做什么」 |
 | `pipeline/scripts/note_answer.py` | 上一条的编排器：扫 `input/`、拼提示词、调 DSH 或 HTTP 接口、最多 3 次改写、发布并记账 |
 | `pipeline/scripts/chem_draw.py` | 化学结构图：一条命令把 SMILES / 反应式画成键线式 PNG（需系统 Python 3.14 的 RDKit），供答题时嵌图 |
 | `launch-auto.ps1` / `codex-wake.ps1` / `templates/failure-template.html` | 自动答题的 PowerShell 实现：前者补充启动、后者是队列驱动的答题器（锁、退避、并行、超时都在这），模板是失败时的占位成品 |
@@ -150,13 +151,15 @@ Windows 下共五类启动方式，按需要选一个（都在**仓库根目录*
 | 让 `output/` 自动转 PDF 并上传、定时同步云笔记 | `启动云笔记工具.bat` | 8088 服务 + 9222 调试 Chrome + `html2note.js --watch --check-cloud` |
 | 在上面基础上让 **Codex** 自动答题 | `启动云笔记工具-自动答题.bat` | 上面三件 + `codex-wake.ps1`（队列驱动：有新任务才叫 Codex，失败按模板出一页说明） |
 | 在上面基础上**唤醒本机助手**来答题 | `启动云笔记工具-图片唤醒.bat`<br>`启动云笔记工具-笔记唤醒.bat` | 8088 + 9222 + watch + 检测器（图片 md5 匹配 / 每条新笔记）+ `wake_workbuddy.py` 执行唤醒 |
-| 用 **DeepSeek harness** 一次性答题（不常驻） | `启动云笔记工具-笔记答题.bat` | 需要时拉 8088 + 9222，扫一轮云笔记，逐条读图作答，写 `output/<label>_回答.md` 后退出 |
+| **推荐：一键自动答题（常驻）** | `启动云笔记工具-笔记答题.bat` | 8088 + 9222 + 单个 `html2note` watcher，再跑 `note_answer.py --watch`；新笔记自动读图作答、渲染、发布成 `output/<编号> <概述>.html`，随即被 watcher 传回云笔记 |
 
-> **这两个自动答题脚本都还是初版，可行性未验证**
+> **推荐从「笔记答题」入手；Codex 自动答题仍是初版**
 >
-> 指的是 `启动云笔记工具-自动答题.bat`（Codex 作答）与 `启动云笔记工具-笔记答题.bat`（DeepSeek harness 作答）。
-> 两者都还没在完整链路上做过验收：多图题、超页压缩、失败重试、断点续答这些边界，目前只有零散验证，没有回归测试。
-> 建议先用 `/dry` 看计划、再用 `/limit 1` 跑一条，确认真读到了题、答案落到了预期路径，再放大批量。
+> `启动云笔记工具-笔记答题.bat` 已在日常使用，是本仓库目前**推荐的一键入口**：常驻监听、失败兜底、
+> 四层台账去重都在跑，双击之后可以走开。
+> `启动云笔记工具-自动答题.bat`（走 `codex-wake.ps1` 调 Codex）仍是初版：多图题、超页压缩、
+> 失败重试、断点续答这些边界只有零散验证，没有回归测试。想小范围试，先用 `/dry` 看计划、
+> 再 `/limit 1` 跑一条，确认读到了题、产物落在预期路径，再放大批量。
 
 **图片唤醒与笔记唤醒的区别**
 
@@ -193,9 +196,9 @@ logs/       watch-YYYY-MM-DD.log（按天）
 input/      从云端下载回来的笔记目录
 ```
 
-### 笔记答题.bat 会做什么
+### 笔记答题.bat 会做什么（推荐入口）
 
-双击就是一条常驻流水线，全程不碰界面、不需要人守着。
+**这是本仓库推荐的一键入口**：双击就是一条常驻流水线，全程不碰界面、不需要人守着。
 
 **启动阶段**
 
@@ -273,7 +276,7 @@ Key 的读取顺序：`DEEPSEEK_API_KEY` → `<root>\.workbuddy\deepseek.key` �
 | 图片唤醒 | 收到的图与 `.workbuddy/wake_refs.json` 登记的 md5 **完全一致** | 被唤醒的本机助手 |
 | 笔记唤醒 | `input/` 下出现新目录（对比 `wake_note_seen.json`），每条都触发 | 同上 |
 | Codex 自动答题 | `answer-pipeline` 扫到 `input/` 新文件夹并入队（`status == pending_answer`） | `codex-wake.ps1` 调 Codex |
-| 笔记答题（DeepSeek） | `input/` 里没有对应 `output/<label>_回答.md` 的笔记，默认一次最多 3 条 | `note_answer.py` 调 DeepSeek |
+| 笔记答题（DeepSeek）**推荐** | `input/` 下出现新目录且 `resources.json` 可解析；`cloud-seen` / `wake_note_seen` / `uploaded` / `answer-ledger` 任一有记录就跳过 | `note_answer.py` 调 DSH 或 HTTP 接口 |
 
 **③ 答案落到哪、谁来上传**
 
@@ -281,9 +284,11 @@ Key 的读取顺序：`DEEPSEEK_API_KEY` → `<root>\.workbuddy\deepseek.key` �
 | --- | --- | --- |
 | Codex 自动答题 | `output/<编号> <概述>.html`（已过 `render --check`） | 会：html2note 立刻转 PDF 上传 |
 | 两个唤醒脚本 | 同上，由被唤醒的助手按 `AGENTS.md` 走完 publish | 会 |
-| 笔记答题（DeepSeek） | `output/<label>_回答.md` | **不会**：只落 Markdown，复核后再 `render --check` → `publish` |
+| 笔记答题（DeepSeek）**推荐** | `output/<编号> <概述>.html`（已过 `render --check`；3 次仍不过则发「无法作答」页） | 会：watcher 立刻转 PDF 上传 |
 
-最后这条是刻意的：`output/` 里的 HTML 会被自动转 PDF 传上云笔记，没人工复核的答案不该直接进那条链路。所以笔记答题只写 `.md`，把"发布"这一步留给人。
+四条链路里只有「笔记答题」是全自动的：模型只写 Markdown 草稿，渲染、校验、发布都由脚本按同一套规则执行，
+不过就重写，再不过就发一页说明——所以每条笔记一定留一个 HTML，不会静默漏掉。
+如果希望人工复核后再发，加 `/no-upload` 只出 HTML，看完再让 watcher 处理。
 
 自动答题还需要工作区里有一份 `AGENTS.md`（`codex-wake.ps1` 的提示词要求 Codex「按工作区 AGENTS.md 的流程」执行，Codex 每次会话也会自动加载它）。发布版自带的是 `pipeline/AGENTS.md`；如果你的流水线目录在别处，把它复制过去并改掉里面的命令前缀。
 
