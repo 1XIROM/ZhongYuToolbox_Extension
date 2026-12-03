@@ -6,6 +6,23 @@
 
 - 旧版 Windows 启动器和 Codex 队列默认定位到仓库内的 `pipeline/`，不再依赖特定盘符。外置流水线通过环境变量指定。
 - 工具箱优先使用随仓库提供的 `web-toolbox/`。Codex、WorkBuddy 和 DeepSeek Harness 从 PATH 或系统安装目录查找，非标准安装可在本机指定。
+- `note_answer.py` 的 `DEFAULT_TOOLBOX` 硬编码同样改为 `ANSWER_WORKBUDDY_ROOT` 环境变量；未设置时不再指向本机固定目录，改为跟随仓库内的 `pipeline/`。
+
+**批处理按客户端改名**（只改文件名，内容未动）：
+
+| 旧名 | 新名 | 对应客户端 |
+| --- | --- | --- |
+| `打开Toolbox.bat` | `仅网页-打开Toolbox.bat` | 无（只开网页） |
+| `启动云笔记工具.bat` | `仅同步-云笔记.bat` | 无（下载 + 上传） |
+| `启动云笔记工具-自动答题.bat` | `答题-Codex.bat` | Codex |
+| `启动云笔记工具-笔记答题.bat` | `答题-DeepSeek.bat` | DeepSeek harness |
+| `启动云笔记工具-图片唤醒.bat` | `答题-WorkBuddy-图片唤醒.bat` | WorkBuddy |
+| `启动云笔记工具-笔记唤醒.bat` | `答题-WorkBuddy-笔记唤醒.bat` | WorkBuddy |
+| `启动云笔记工具-笔记答题-混合.bat` | `答题-混合版.bat` | 混合版（按来源文件夹分流） |
+| `pipeline/mix/启动云笔记工具-笔记答题-Codex.bat` | `pipeline/mix/答题-Codex-单线路.bat` | Codex 单线路 |
+| `pipeline/mix/启动云笔记工具-笔记答题-DeepSeek Harness.bat` | `pipeline/mix/答题-DeepSeek-单线路.bat` | DeepSeek 单线路 |
+
+改名带出的引用同步（否则会找不到文件）：`launch-auto.ps1` 改为找 `仅同步-云笔记.bat`；`答题-混合版.bat` 的菜单 9 改为找 `答题-WorkBuddy-笔记唤醒.bat`；`codex-wake.ps1`、`note_answer.py` 里的提示文案一并更新。
 
 ## 2026-12-03 — 加入推荐的云笔记混合版
 
@@ -14,6 +31,8 @@
 - 新增程序截屏、Codex 实时搜索与可选生图、独立的 Markdown 提示词及有机结构式渲染。反应物及产物支持中文图注，异丙醇保留竖直 C–O 单键的排版。
 - 批处理首次运行可自动准备仓库内的 Python 虚拟环境。设置向导支持学校代码、可信 HTTPS 地址确认和按需选择模型线路；只有只读列表与文件夹验证成功，才用 Windows DPAPI 保存账号与配置。新增只读检查入口。
 - 普通 10 秒监测默认不开启截屏、生图、完全访问或 WorkBuddy；保留显式入口。学校授权参数、模型凭据、笔记、草稿及日志不随仓库发布。详见 [混合版说明](pipeline/mix/README.md)。
+
+**验证状态**：设置向导（5）、只读检查（1）、生成本地答案（2）在 Windows 上跑通；回传（3/4）、10 秒监测（6）与截图/生图相关入口（7/8/I/S）只做过单项验证，没有端到端回归。首次使用建议先走 1 → 2，确认模型权限与渲染结果再开 6。
 
 ## 2026-11-27 — 并入自动答题与唤醒链路（四套启动方式）
 

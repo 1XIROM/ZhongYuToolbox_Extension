@@ -472,7 +472,7 @@ def cloud_scan(args, toolbox: Optional[Path]) -> Tuple[int, set]:
 
     if not port_open(9222):
         logout("  [跳过] 9222 没有可用的浏览器调试端口，云笔记读不到。")
-        logout("         先跑「启动云笔记工具-笔记唤醒.bat」把工具箱和 Chrome 起来，再回来跑本脚本。")
+        logout("         先跑「答题-WorkBuddy-笔记唤醒.bat」把工具箱和 Chrome 起来，再回来跑本脚本。")
         return 1, set()
 
     cmd = [node, str(html2note), "--cloud"]

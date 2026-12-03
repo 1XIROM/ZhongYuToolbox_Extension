@@ -3,7 +3,7 @@ $ErrorActionPreference = "Continue"
 
 $HERE = $PSScriptRoot
 $PipelineRoot = $env:ZY_WB_SCAN_ROOT
-$BaseBat  = Join-Path $HERE "启动云笔记工具.bat"
+$BaseBat  = Join-Path $HERE "仅同步-云笔记.bat"
 $WakePs1  = Join-Path $HERE "codex-wake.ps1"
 
 $WatchDir = $env:ZY_WB_PIPELINE_DIR

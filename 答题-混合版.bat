@@ -21,7 +21,7 @@ set "MIX_ELEVATE_DIRECTORY="
 set "PYTHONIOENCODING=utf-8"
 title Cloud note answer - WorkBuddy + DeepSeek + Codex
 set "MIX_DIR=%~dp0pipeline\mix\"
-set "LEGACY_WB_BAT=%~dp0启动云笔记工具-笔记唤醒.bat"
+set "LEGACY_WB_BAT=%~dp0答题-WorkBuddy-笔记唤醒.bat"
 set "ZY_WB_PIPELINE_DIR=%~dp0pipeline"
 cd /d "%MIX_DIR%" || exit /b 2
 if /i "%~1"=="--workbuddy-dry" goto :workbuddy_dry
