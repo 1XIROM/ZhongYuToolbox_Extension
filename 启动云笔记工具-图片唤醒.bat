@@ -15,7 +15,7 @@ rem  --- the image-wake pair (new in this copy) -----------------
 rem  detector : hashes every image under input\ and compares it with
 rem             .workbuddy\wake_refs.json (md5, exact match). On a hit
 rem             it calls the executor with a wake-up message.
-rem  executor : always runs E:\Program Files\WorkBuddy\WorkBuddy.exe
+rem  executor : starts the local WorkBuddy client
 rem             once first - single-instance, so it brings the existing
 rem             window to the front. Then clicks the input box, pastes
 rem             the message from the clipboard and presses Enter.
@@ -43,9 +43,9 @@ set "SERVE_SCRIPT=%REPO_DIR%\web-toolbox\serve.js"
 
 rem  Real HTML-to-note pipeline. Auto-detected: the first folder under
 rem  PIPELINE_ROOT that contains html2note.js. Edit it if yours is elsewhere.
-set "PIPELINE_ROOT=E:\WorkBuddy"
-set "WATCH_DIR="
-for /d %%D in ("%PIPELINE_ROOT%\*") do if not defined WATCH_DIR if exist "%%~fD\html2note.js" set "WATCH_DIR=%%~fD"
+set "PIPELINE_ROOT=%ZY_WB_SCAN_ROOT%"
+set "WATCH_DIR=%ZY_WB_PIPELINE_DIR%"
+if defined PIPELINE_ROOT for /d %%D in ("%PIPELINE_ROOT%\*") do if not defined WATCH_DIR if exist "%%~fD\html2note.js" set "WATCH_DIR=%%~fD"
 
 rem  Fallback: no external pipeline found -- use the copy shipped in this repo.
 if not defined WATCH_DIR set "WATCH_DIR=%REPO_DIR%\pipeline"
@@ -90,8 +90,8 @@ rem ---------- 1. static server ----------
 netstat -ano | findstr /R /C:"127.0.0.1:8088 .*LISTENING" >nul
 if errorlevel 1 (
     echo [start] static server ...
-    if not defined DRY start "Toolbox serve" /D "%REPO_DIR%" cmd /k node serve.js 8088
-    if defined DRY echo        DRY: node serve.js 8088  in %REPO_DIR%
+    if not defined DRY start "Toolbox serve" /D "%REPO_DIR%" cmd /k node "%SERVE_SCRIPT%" 8088
+    if defined DRY echo        DRY: node "%SERVE_SCRIPT%" 8088
     ping -n 3 127.0.0.1 >nul
 ) else (
     echo [skip ] 8088 already listening

@@ -1,9 +1,9 @@
 ﻿# codex-wake.ps1 —— 无人值守版
 # 队列驱动：有新任务才唤起 Codex；失败不等人，把原因写进 output。
 param(
-    [string]$Root       = "E:\WorkBuddy\题目",
-    [string]$CodexCmd   = "E:\Program Files\Codex\codex.cmd",
-    [string]$Profile    = "wb",
+    [string]$Root       = (Join-Path $PSScriptRoot "pipeline"),
+    [string]$CodexCmd   = $env:ZY_CODEX_CMD,
+    [string]$Profile    = $env:ZY_CODEX_PROFILE,
     [int]$IntervalSec   = 3,
     [int]$MaxMinutes    = 45,
     [int]$MaxFailures   = 3,
@@ -18,7 +18,20 @@ param(
 $ErrorActionPreference = "Continue"
 $env:PYTHONIOENCODING = "utf-8"
 $env:PYTHONUTF8 = "1"
-$HERE        = Split-Path -Parent $MyInvocation.MyCommand.Path
+$HERE        = $PSScriptRoot
+$Root        = (Resolve-Path -LiteralPath $Root -ErrorAction Stop).Path
+if (-not $CodexCmd) {
+    $command = Get-Command codex.exe,codex.cmd -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($command) { $CodexCmd = $command.Source }
+    elseif ($env:ProgramFiles) {
+        $candidate = Join-Path $env:ProgramFiles "Codex\codex.cmd"
+        if (Test-Path -LiteralPath $candidate -PathType Leaf) { $CodexCmd = $candidate }
+    }
+}
+if (-not $CodexCmd) {
+    if (-not $DryRun) { throw "Codex CLI not found. Add it to PATH or set ZY_CODEX_CMD." }
+    $CodexCmd = "codex"
+}
 $Pipeline    = Join-Path $Root "scripts\pipeline.py"
 $QueueDir    = Join-Path $Root ".workbuddy\auto\queue"
 $StateDir    = Join-Path $Root ".workbuddy\auto"
@@ -227,7 +240,9 @@ function Start-CodexTask {
 
     $stdout = Join-Path $StateDir ("task-{0}.out" -f $Task.Id)
     $stderr = Join-Path $StateDir ("task-{0}.err" -f $Task.Id)
-    $codexArgs = @("exec", "-C", $Root, "-p", $Profile, "-s", "workspace-write", "--skip-git-repo-check") + $imageArg + @("--", "-")
+    $codexArgs = @("exec", "-C", $Root)
+    if ($Profile) { $codexArgs += @("-p", $Profile) }
+    $codexArgs += @("-s", "workspace-write", "--skip-git-repo-check") + $imageArg + @("--", "-")
 
     $job = [pscustomobject]@{
         Task = $Task; Label = $label; Answers = $answers; OutHtml = $outHtml
@@ -337,7 +352,8 @@ try {
             $img = ""
             $pf = Resolve-TaskPath ([string]$t.Data.primary_file)
             if ($pf -and (Test-Path -LiteralPath $pf)) { $img = " -i `"$pf`"" }
-            Write-Log ("[dry  ] {0} -> exec -C `"{1}`" -p {2} -s workspace-write --skip-git-repo-check{3} -- -" -f $t.Id, $Root, $Profile, $img)
+            $profileArg = if ($Profile) { ' -p "{0}"' -f $Profile } else { '' }
+            Write-Log ("[dry  ] {0} -> exec -C `"{1}`"{2} -s workspace-write --skip-git-repo-check{3} -- -" -f $t.Id, $Root, $profileArg, $img)
         }
         Write-Log "[dry  ] 演练结束"
         exit 0

@@ -2,7 +2,11 @@
 
 > 个人学习与自动化用途的逆向研究项目：给某校「云笔记 / 云笔记工具箱」网页版补齐它没有的能力，并把「题目 HTML → PDF → 云笔记」做成可常驻的一条流水线。
 >
-> **本仓库不脱敏、克隆即可跑**：`web-toolbox/` 里写的是真实接口地址（学校 API 主机、OSS 桶、中转主机等），中育 `codeUtils` 的 AES 种子也已内置，**不需要替换任何占位符**。唯一需要自备的是**领创（Linspirer）的 KEY / IV**，写到 `web-toolbox/config.local.js` 即可（见下方「关于 AES 密钥」）。账号、令牌与真实笔记内容不入库。
+> 混合版的学校和模型配置由使用者在本机提供。旧版 `web-toolbox/` 沿用原有的接口配置和协议实现，领创（Linspirer）使用本地 `web-toolbox/config.local.js`。
+
+## 推荐使用混合版
+
+Windows 上需要自动处理云笔记时，推荐从仓库根目录启动 [混合版批处理](启动云笔记工具-笔记答题-混合.bat)。它按云笔记根目录下的 `Codex`、`DeepSeek Harness` 分流，并提供原 WorkBuddy 的唤醒入口。答复回到对应的来源文件夹。克隆后不用改源码：装好 Windows 依赖后双击，选 `5` 完成学校账号与模型线路设置，再用 `1` 只读检查、`2` 生成本地答案。脚本会自动准备仓库内的 Python 环境；学校授权编码参数与模型凭据仍须自行提供。详见 [混合版说明](pipeline/mix/README.md)。
 
 ## 与上游的关系
 
@@ -37,7 +41,7 @@ cp web-toolbox/config.local.example.js web-toolbox/config.local.js
 
 ### 关于域名与学校信息
 
-本仓库**不脱敏**：`index.js` 等文件里写的是真实接口地址（学校 API 主机、OSS 桶、中转服务器等），目的是「克隆下来就能跑」。
+旧版 `web-toolbox/` 沿用原有的接口配置。混合版在设置时发现学校 API，或读取操作者在本机指定的 HTTPS 入口。
 
 这意味着：
 
@@ -92,7 +96,9 @@ API 版不需要哨兵、不需要定时任务——请求是调用方主动发�
 | `启动云笔记工具-图片唤醒.bat` | 上面那条 + 图片唤醒：跑 `wake_on_image.py`，按图片 md5 精确匹配 `.workbuddy/wake_refs.json`，命中后由 `wake_workbuddy.py` 唤醒本机助手；`/dry`、`/probe`（只做输入框定位自检） |
 | `启动云笔记工具-笔记唤醒.bat` | 上面那条 + 笔记唤醒：跑 `wake_on_note.py`，**每条新笔记都唤醒**；执行器同上；`/dry`、`/probe` |
 | `启动云笔记工具-笔记答题.bat` | 不依赖唤醒：命令行把「扫云笔记 → 读图 → 调 DeepSeek → 写 `output/*.md`」一次做完；选项见下 |
-| `pipeline/scripts/note_answer.py` | 上一条的编排器：拉服务、扫云笔记、拼提示词、调 harness 或 HTTP 接口、逐条落 Markdown |
+| `启动云笔记工具-笔记答题-混合.bat` | **推荐**的 Windows 云笔记入口，统一启动 Codex、DeepSeek Harness，并提供原 WorkBuddy 唤醒入口 |
+| `pipeline/mix/` | 混合版程序、单线路批处理、可编辑提示词与配置说明 |
+| `pipeline/scripts/note_answer.py` | 旧版笔记答题的编排器：拉服务、扫云笔记、拼提示词、调 harness 或 HTTP 接口、逐条落 Markdown |
 | `launch-auto.ps1` / `codex-wake.ps1` / `templates/failure-template.html` | 自动答题的 PowerShell 实现：前者补充启动、后者是队列驱动的答题器（锁、退避、并行、超时都在这），模板是失败时的占位成品 |
 | `pipeline/scripts/wake_on_image.py` / `wake_on_note.py` / `wake_workbuddy.py` | 唤醒链路三件套：两个检测器 + 一个执行器（定位目标客户端输入框并投递） |
 | `start.sh` | Linux / macOS 一键启动（同上，容器里自动带 `--no-sandbox` 等）；`--watch` / `--status` / `--stop` |
@@ -170,6 +176,8 @@ Windows 下共五类启动方式，按需要选一个（都在**仓库根目录*
 > 这条限制不牵连 `启动云笔记工具-自动答题.bat`：它走 `codex-wake.ps1` 以子进程方式调用 Codex，全程不碰界面。
 
 ### 2. 流水线
+
+云笔记自动答题优先使用 [混合版](pipeline/mix/README.md)。下面是旧版 HTML 转换及上传入口。
 
 ```bash
 # 只检查登录态（会尝试用 refreshToken 续期，不转换、不上传）
@@ -259,7 +267,7 @@ Key 的读取顺序：`DEEPSEEK_API_KEY` → `<root>\.workbuddy\deepseek.key` �
 
 四类的 8088 服务是同一个：先开网页再启动链路（或反过来）都不会重复起进程，脚本会打印 `[skip ] 8088 already listening`。只想看网页却开了链路，会多留一个 watch 进程在后台轮询；反之只看网页不开链路，自动上传和云笔记同步就不会发生。各脚本都支持 `/dry`（例如 `打开Toolbox.bat /dry`），只打印动作不启动。
 
-换机器时除了顶部 `CHROME` / `PROFILE`，自动答题还要看两个 PowerShell 脚本里的默认值：`launch-auto.ps1` 的 `$PipelineRoot`（默认 `E:\WorkBuddy`，脚本靠它找含 `html2note.js` 的目录）、`codex-wake.ps1` 的 `-Root` / `-CodexCmd` / `-Profile`（默认 `E:\WorkBuddy\题目`、`E:\Program Files\Codex\codex.cmd`、`wb`）。
+旧版 Windows 脚本默认使用仓库内的 `pipeline/`，与当前工作目录和盘符无关。已有独立流水线时，可设置 `ZY_WB_PIPELINE_DIR` 指向包含 `html2note.js` 的目录。`ZY_WB_SCAN_ROOT` 可选，用来扫描存放多个流水线的父目录。Codex 优先从 PATH 查找，可用 `ZY_CODEX_CMD`、`ZY_CODEX_PROFILE` 覆盖；WorkBuddy 可用 `ZY_WORKBUDDY_EXE` 指定安装位置。
 
 脚本路径全部从自身所在目录（`%~dp0`）推导，所以**必须放在仓库根目录**（放桌面会找不到 `web-toolbox\serve.js` 和 `pipeline\html2note.js`，脚本会明确提示而不是报「系统找不到指定的路径」）。
 

@@ -1,5 +1,7 @@
 # 流水线：HTML → PDF → 云笔记（含云端巡检）
 
+Windows 上自动答题推荐使用 [混合版](../pipeline/mix/README.md)。本文说明旧版 `html2note.js` 的转换与上传流程。
+
 `pipeline/html2note.js` 是一条「本地文件 → 云端笔记」的单向流水线，运行在 Node（无第三方依赖）里，通过 Chrome DevTools Protocol 复用网页工具箱页面已经登录的会话。
 
 ## 目录约定

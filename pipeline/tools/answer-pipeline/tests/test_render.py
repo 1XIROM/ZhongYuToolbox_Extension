@@ -68,7 +68,7 @@ class TestParse(unittest.TestCase):
         b = self.blocks[0]
         self.assertEqual(len(b["opts"]), 2)
         self.assertNotIn("这一行在解析区，不能被当成选项。", b["opts"])
-        self.assertTrue(any("这一行在解析区" in w for w in b["why"]))
+        self.assertIn({"kind": "ul", "items": ["这一行在解析区，不能被当成选项。"]}, b["why"])
 
     def test_multi_paragraph_answer(self):
         b = self.blocks[2]

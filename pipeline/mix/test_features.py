@@ -1,0 +1,102 @@
+import argparse, base64, io, json, tempfile, unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from PIL import Image
+import debug_image
+import pipeline
+import question_context as q
+from cloudnotes import CloudError
+
+
+class FeatureTests(unittest.TestCase):
+    def test_codex_image_request_accepts_only_the_control_record(self):
+        self.assertEqual(pipeline.requested_image('CODEX_IMAGE_REQUEST "white background"\n'), 'white background')
+        self.assertIsNone(pipeline.requested_image('**答案**：图中是白色背景。'))
+        for invalid in ('CODEX_IMAGE_REQUEST ""', 'CODEX_IMAGE_REQUEST {"model":"other"}',
+                        'CODEX_IMAGE_REQUEST "white background"\nextra response'):
+            with self.assertRaises(CloudError):
+                pipeline.requested_image(invalid)
+
+    def test_context_order_and_isolation(self):
+        self.assertEqual(sorted(map(q.number, ('4.10 Next', '4.2 Middle', '4 Root'))), [(4,), (4, 2), (4, 10)])
+        records = {item: {} for item in ('root', 'other')}
+        draft = '## 题设\n给定 x = 7。\n**答案**：取 x = 7。\n**解析**\n故 $x=7$。'
+        q.remember(records['root'], 'folder1', '4 标题', draft)
+        q.remember(records['other'], 'folder2', '4 其他', draft)
+        ledger = json.loads(json.dumps(records))
+        self.assertIn('取 x = 7', q.context(ledger, 'follow', 'folder1', '4.2 标题'))
+        self.assertNotIn('其他', q.context(ledger, 'follow', 'folder1', '4.2 标题'))
+        self.assertEqual(q.result_title('4 标题', draft), '4 标题 取 x = 7。')
+
+    def test_image_generation_and_upload_resume(self):
+        bytes_out = io.BytesIO()
+        Image.new('RGB', (160, 80), 'red').save(bytes_out, 'PNG')
+        result = {"data": [{"b64_json": base64.b64encode(bytes_out.getvalue()).decode()}],
+                  "usage": {"output_tokens": 11, "unrelated": "never logged"}}
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            src = root / 'input'
+            src.mkdir()
+            pipeline.save(src / 'resources.json', {'signature': 'fixture'})
+            args = argparse.Namespace(upload=True, run=True, image_model='gpt-image-2.5-flare')
+            entry = {}
+            note = {'fileId': 'source', 'fileName': '[生图调试] Fixture'}
+            with (patch.object(pipeline, 'ROOT', root), patch.object(pipeline, 'download', return_value=[]),
+                  patch.object(pipeline, 'prompt_section', return_value='Return an image prompt'),
+                  patch.object(pipeline, 'run_codex', return_value='one red rectangle') as codex,
+                  patch.object(debug_image, 'api', side_effect=[{'data': [{'id': args.image_model}]}, result]) as api,
+                  patch.object(pipeline, 'publish_image', side_effect=[CloudError('POST: HTTP 500', 500), None]) as upload):
+                for attempt in range(2):
+                    if attempt == 0:
+                        with self.assertRaises(CloudError):
+                            pipeline.image_debug(None, args, note, 'acc', 'parent', src, 'suffix', entry, lambda: None)
+                    else:
+                        pipeline.image_debug(None, args, note, 'acc', 'parent', src, 'suffix', entry, lambda: None)
+                self.assertEqual(api.call_count, 2)
+                self.assertEqual(codex.call_count, 1)
+                self.assertEqual(upload.call_args_list[0].args[5], upload.call_args_list[1].args[5])
+                self.assertTrue(upload.call_args.args[5].is_file())
+            events = [json.loads(line) for log in root.glob('logs/*/*.jsonl') for line in log.read_text().splitlines()]
+            self.assertEqual([e['ok'] for e in events if e['stage'] == 'task'], [False, True])
+            self.assertNotIn('never logged', json.dumps(events))
+
+    def test_printable_web_sources(self):
+        value = pipeline.printable_sources('[python.org](https://www.python.org/downloads/) <https://python.org>')
+        self.assertIn('www.python.org/downloads/', value)
+        self.assertNotIn('https://', value)
+        self.assertNotIn('](', value)
+
+    def test_screenshot_baseline_and_retry(self):
+        class Client:
+            origin = 'test'
+            uid = 'user'
+
+        folder = {'fileId': 'parent', 'fileName': '截屏', 'parentId': '0', 'type': '0'}
+        baseline = {'fileId': 'previous', 'fileName': 'Previous', 'parentId': 'parent', 'type': '12'}
+        fresh = dict(baseline, fileId='fresh', fileName='Fresh')
+
+        def published(client, route, source, parent, record, path, persist):
+            self.assertEqual(source, 'fresh')
+            self.assertTrue(path.exists())
+            record['uploaded'] = True
+            persist()
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            opts = argparse.Namespace(note_id=None, watch=10)
+            with (patch.object(pipeline, 'ROOT', root), patch.object(pipeline, 'STATE', root / 'state'),
+                  patch.object(pipeline.desktop_capture, 'capture', return_value=Image.new('RGB', (40, 40), 'blue')) as capture,
+                  patch.object(pipeline, 'publish_image', side_effect=CloudError('POST: HTTP 500', 500))):
+                pipeline.screenshot_cycle(Client(), opts, [folder, baseline], {})
+                pipeline.screenshot_cycle(Client(), opts, [folder, baseline, fresh], {})
+                with patch.object(pipeline, 'publish_image', side_effect=published) as retry:
+                    pipeline.screenshot_cycle(Client(), opts, [folder, baseline, fresh], {})
+                    out = retry.call_args.args[4]['answer']
+                    pipeline.screenshot_cycle(Client(), opts, [folder, baseline, fresh, dict(fresh, fileId=out)], {})
+                    self.assertEqual(retry.call_count, 1)
+                self.assertEqual(capture.call_count, 1)
+
+
+if __name__ == '__main__':
+    unittest.main()

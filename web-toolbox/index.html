@@ -1219,6 +1219,22 @@
                 </div>
             </div>
 
+            <div class="modal fade" id="examSubmitModal" tabindex="-1" aria-labelledby="examSubmitTitle" aria-hidden="true">
+                <div class="modal-dialog modal-xl modal-dialog-scrollable">
+                    <div class="modal-content">
+                        <div class="modal-header">
+                            <h5 class="modal-title" id="examSubmitTitle"></h5>
+                            <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="关闭"></button>
+                        </div>
+                        <div class="modal-body" id="examSubmitBody"></div>
+                        <div class="modal-footer">
+                            <p id="examSubmitStatus" class="small me-auto mb-0" role="status" aria-live="polite"></p>
+                            <button type="button" class="btn btn-primary" id="examSubmitButton" disabled>确认交卷</button>
+                        </div>
+                    </div>
+                </div>
+            </div>
+
             <!-- 考试概览 Modal -->
             <div class="modal fade" id="examOverviewModal" tabindex="-1" aria-labelledby="examOverviewLabel" aria-hidden="true">
                 <div class="modal-dialog modal-xl modal-dialog-scrollable">
@@ -1670,9 +1686,11 @@
     </div>
 
     <script src="DPlayer.min.js"></script>
-    <script src="answer-view.js?v=1"></script>
+    <script src="answer-view.js?v=2"></script>
+    <script src="exam-practice.js?v=2"></script>
+    <script src="exam-submit.js?v=2"></script>
 
-    <script src="index.js?v=26"></script>
+    <script src="index.js?v=28"></script>
     <script src="pdf-upload.js?v=15"></script>
     <script src="linspirer.js?v=2"></script>
     <script src="batch_pick.js?v=7"></script>

@@ -38,3 +38,11 @@ web-toolbox/config.local.js
 
 # start.sh 运行时目录（chrome profile / pid / 日志）
 .runtime/
+
+# 混合版的本机依赖、笔记草稿和受 DPAPI 保护的账号状态
+/pipeline/mix/.venv/
+/pipeline/mix/state/
+/pipeline/mix/drafts/
+*.dpapi
+/web-toolbox/config.api.json
+/web-toolbox/config.api.key

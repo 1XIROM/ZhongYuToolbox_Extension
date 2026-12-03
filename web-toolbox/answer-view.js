@@ -92,6 +92,8 @@
         return map;
     }
 
+    window.answerChoiceOptions = optionsOf;
+
     /** 去掉「1. 」「（2）」「3、」这类题号前缀 */
     function stripNumPrefix(text) {
         return String(text == null ? '' : text)

@@ -45,21 +45,24 @@ def log(msg):
         pass
 
 
-def load_state():
+def load_state(state_path=None):
     """返回 (已通知集合, 失败冷却表)。没有基线时集合为 None。"""
     try:
-        d = json.loads(STATE.read_text(encoding="utf-8"))
+        d = json.loads((state_path or STATE).read_text(encoding="utf-8"))
         return set(d.get("seen", [])), dict(d.get("fails", {}))
     except Exception:
         return None, {}
 
 
-def save_state(seen, fails):
-    STATE.parent.mkdir(parents=True, exist_ok=True)
-    STATE.write_text(json.dumps(
+def save_state(seen, fails, state_path=None):
+    path = state_path or STATE
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(
         {"seen": sorted(seen), "fails": fails,
          "at": time.strftime("%Y-%m-%d %H:%M:%S")},
         ensure_ascii=False, indent=2), encoding="utf-8")
+    tmp.replace(path)
 
 
 def dirs_now():
@@ -69,11 +72,12 @@ def dirs_now():
         return set()
 
 
-def scan_once(seen, fails, dry=False, quiet=False):
-    now = dirs_now()
+def scan_once(seen, fails, dry=False, quiet=False, *, ready=None, message_for=None,
+              state_path=None, cwd=None):
+    now = dirs_now() if ready is None else ready
     if seen is None:
         # 首次运行只建基线：否则会把 input 里上百个历史目录全部当新素材轰炸一遍
-        save_state(now, {})
+        save_state(now, {}, state_path)
         log(f"[基线] 记录 {len(now)} 个已有目录，不通知")
         return now, fails
 
@@ -86,12 +90,16 @@ def scan_once(seen, fails, dry=False, quiet=False):
         if fb and time.time() - fb.get("last", 0) < RETRY_COOLDOWN:
             continue
         msg = f"检测到新笔记素材：{name}。请处理这条素材。"
+        if message_for is not None:
+            msg = message_for(name)
+            if msg is None:
+                continue
         log(f"[新素材] {name}")
         cmd = [sys.executable, str(WAKE), msg]
         if dry:
             cmd.append("--dry")
         try:
-            r = subprocess.run(cmd, cwd=str(ROOT), timeout=300)
+            r = subprocess.run(cmd, cwd=str(cwd or ROOT), timeout=300)
             ok = r.returncode == 0
         except Exception as e:
             log(f"   发送异常: {e}")
@@ -99,10 +107,10 @@ def scan_once(seen, fails, dry=False, quiet=False):
         if ok and not dry:
             seen.add(name)
             fails.pop(name, None)
-            save_state(seen, fails)
+            save_state(seen, fails, state_path)
         elif not dry:
             fails[name] = {"n": fb.get("n", 0) + 1 if fb else 1, "last": time.time()}
-            save_state(seen, fails)
+            save_state(seen, fails, state_path)
             log(f"   发送失败（第 {fails[name]['n']} 次），{RETRY_COOLDOWN}s 后重试")
     return seen, fails
 

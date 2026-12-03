@@ -31,9 +31,9 @@ set "SERVE_SCRIPT=%REPO_DIR%web-toolbox\serve.js"
 rem  Real HTML-to-note pipeline (it keeps its own config.json + input/output).
 rem  Auto-detected: the first folder under PIPELINE_ROOT that contains
 rem  html2note.js. Edit PIPELINE_ROOT if your pipeline lives elsewhere.
-set "PIPELINE_ROOT=E:\WorkBuddy"
-set "WATCH_DIR="
-for /d %%D in ("%PIPELINE_ROOT%\*") do if not defined WATCH_DIR if exist "%%~fD\html2note.js" set "WATCH_DIR=%%~fD"
+set "PIPELINE_ROOT=%ZY_WB_SCAN_ROOT%"
+set "WATCH_DIR=%ZY_WB_PIPELINE_DIR%"
+if defined PIPELINE_ROOT for /d %%D in ("%PIPELINE_ROOT%\*") do if not defined WATCH_DIR if exist "%%~fD\html2note.js" set "WATCH_DIR=%%~fD"
 if not defined WATCH_DIR set "WATCH_DIR=%REPO_DIR%pipeline"
 set "CHROME=%ProgramFiles%\Google\Chrome\Application\chrome.exe"
 set "PROFILE=%TEMP%\zhongyu-toolbox-chrome-prof"

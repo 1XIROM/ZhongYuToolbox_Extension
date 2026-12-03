@@ -51,10 +51,8 @@ IGNORED_FILES = {"00_data.mdb", "00_lock.mdb", "00_snapshot.bin"}
 ANSWER_SUFFIX = "_回答.md"
 
 DEFAULT_ENGINE = "harness"
-DEFAULT_TOOLBOX = Path(r"E:\WorkBuddy\中育Toolbox-独立版")
 DEFAULT_API_BASE = "https://api.deepseek.com"
 DEFAULT_API_MODEL = "deepseek-chat"
-DEFAULT_DSH = Path(r"E:\Program Files\DSH\resources\runtime\cli\bin\dsh.cmd")
 
 EXIT_OK = 0
 EXIT_PARTIAL = 1
@@ -369,16 +367,16 @@ def find_toolbox(explicit: Optional[str]) -> Optional[Path]:
     if explicit:
         p = Path(explicit)
         return p if _serve_entry(p) else None
-    if _serve_entry(DEFAULT_TOOLBOX):
-        return DEFAULT_TOOLBOX
-    # 本仓库自带工具箱（repo-publish/web-toolbox/serve.js），优先复用
-    if _serve_entry(ROOT.parent):
-        return ROOT.parent
-    parent = Path(os.environ.get("ANSWER_WORKBUDDY_ROOT") or r"E:\WorkBuddy")
-    if parent.exists():
-        for child in parent.iterdir():
-            if _serve_entry(child):
-                return child
+    configured = os.environ.get("ZY_TOOLBOX_DIR")
+    if configured:
+        folder = Path(configured)
+        return folder if _serve_entry(folder) else None
+    for folder in (ROOT.parent, ROOT):
+        if _serve_entry(folder):
+            return folder
+    scan_root = os.environ.get("ANSWER_WORKBUDDY_ROOT")
+    if scan_root and Path(scan_root).is_dir():
+        return next((child for child in Path(scan_root).iterdir() if _serve_entry(child)), None)
     return None
 
 
@@ -622,8 +620,12 @@ def resolve_dsh(explicit: Optional[str]) -> Optional[str]:
     found = shutil.which("dsh")
     if found:
         return found
-    if DEFAULT_DSH.exists():
-        return str(DEFAULT_DSH)
+    for variable in ("ProgramFiles", "ProgramFiles(x86)"):
+        directory = os.environ.get(variable)
+        if directory:
+            candidate = Path(directory) / "DSH/resources/runtime/cli/bin/dsh.cmd"
+            if candidate.is_file():
+                return str(candidate)
     return None
 
 

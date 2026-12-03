@@ -37,7 +37,7 @@ def math_expected(md_path: Optional[str]) -> int:
     return len(re.findall(r"\$\$[\s\S]+?\$\$|\$[^$\n]+?\$", body))
 
 
-def check_html(html_path, md_path: Optional[str] = None) -> Tuple[bool, List[str], dict]:
+def check_html(html_path, md_path: Optional[str] = None, *, general: bool = False) -> Tuple[bool, List[str], dict]:
     p = Path(html_path)
     problems: List[str] = []
     stats: dict = {}
@@ -81,9 +81,9 @@ def check_html(html_path, md_path: Optional[str] = None) -> Tuple[bool, List[str
            if "www.w3.org" not in m.group(0)]
     if ext:
         problems.append(f"存在外部链接，例：{ext[0]}")
-    if "易错点" in text:
+    if not general and "易错点" in text:
         problems.append("出现「易错点」字样，与最新要求不符")
-    for k in REQUIRED_LABELS:
+    for k in (() if general else REQUIRED_LABELS):
         if k not in text:
             problems.append(f"缺少「{k}」内容")
 
@@ -92,7 +92,7 @@ def check_html(html_path, md_path: Optional[str] = None) -> Tuple[bool, List[str
 
 
 def publish(cfg: Config, html_path, md_path: Optional[str] = None,
-            quiet: bool = False, force: bool = False) -> Optional[Path]:
+            quiet: bool = False, force: bool = False, *, general: bool = False) -> Optional[Path]:
     """校验通过才把缓存成品移入 output；返回最终路径，失败返回 None。
 
     成品一旦进了 output 就是终版（2026-11-15 用户要求「一次成功、不再修改」），
@@ -100,7 +100,7 @@ def publish(cfg: Config, html_path, md_path: Optional[str] = None,
     以前这里是先 unlink 再 move，等于静默覆盖，改坏了也看不出来。
     """
     src = Path(html_path).resolve()
-    ok, problems, stats = check_html(src, md_path)
+    ok, problems, stats = check_html(src, md_path, general=general)
     if not ok:
         if not quiet:
             print(f"[check] 未通过，{src.name} 仍留在缓存：")

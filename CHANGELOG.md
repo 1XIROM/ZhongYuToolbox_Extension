@@ -2,6 +2,19 @@
 
 按日期倒序。每个条目都能在 `docs/` 里找到对应的复现步骤或验证数据。
 
+## 未发布 — 移除 Windows 启动器的本机路径依赖
+
+- 旧版 Windows 启动器和 Codex 队列默认定位到仓库内的 `pipeline/`，不再依赖特定盘符。外置流水线通过环境变量指定。
+- 工具箱优先使用随仓库提供的 `web-toolbox/`。Codex、WorkBuddy 和 DeepSeek Harness 从 PATH 或系统安装目录查找，非标准安装可在本机指定。
+
+## 2026-12-03 — 加入推荐的云笔记混合版
+
+- 新增根目录混合批处理。Windows 上双击时请求管理员权限。支持 Codex、DeepSeek Harness 和原 WorkBuddy 唤醒入口，另提供 Codex 和 DeepSeek 的单线路批处理。
+- Codex 与 DeepSeek 按来源文件夹处理，监测期间每 10 秒扫描。支持去重、同编号题组的上下文、结果命名、PDF 与原生图片笔记回传。
+- 新增程序截屏、Codex 实时搜索与可选生图、独立的 Markdown 提示词及有机结构式渲染。反应物及产物支持中文图注，异丙醇保留竖直 C–O 单键的排版。
+- 批处理首次运行可自动准备仓库内的 Python 虚拟环境。设置向导支持学校代码、可信 HTTPS 地址确认和按需选择模型线路；只有只读列表与文件夹验证成功，才用 Windows DPAPI 保存账号与配置。新增只读检查入口。
+- 普通 10 秒监测默认不开启截屏、生图、完全访问或 WorkBuddy；保留显式入口。学校授权参数、模型凭据、笔记、草稿及日志不随仓库发布。详见 [混合版说明](pipeline/mix/README.md)。
+
 ## 2026-11-27 — 并入自动答题与唤醒链路（四套启动方式）
 
 独立版近两天长出了四套新的启动方式，本次并入发布版，并补齐它们依赖的模块与文档。
@@ -18,7 +31,7 @@
 **适配发布版结构**
 
 - 两个唤醒 bat 的 `SERVE_SCRIPT` 改为 `web-toolbox\serve.js`（独立版是扁平结构），并加两处回退：探测不到外部流水线时 `WATCH_DIR=%REPO_DIR%\pipeline`；找不到唤醒脚本时 `SCRIPTS=%REPO_DIR%\pipeline\scripts`。改完仍保持纯 ASCII + CRLF。
-- `note_answer.py` 的 `find_toolbox` 改成同时认 `serve.js` 与 `web-toolbox/serve.js` 两种入口，`E:\WorkBuddy` 改为可用 `ANSWER_WORKBUDDY_ROOT` 覆盖。
+- `note_answer.py` 的 `find_toolbox` 改成同时认 `serve.js` 与 `web-toolbox/serve.js` 两种入口，`<本机工作目录>` 改为可用 `ANSWER_WORKBUDDY_ROOT` 覆盖。
 - 发布版的 `answer_pipeline` 是旧拷贝，缺 `apiclient.py` / `solver.py`，`note_answer.py` 一导入就 `ImportError`；两个文件已补齐。
 
 **文档**
@@ -39,7 +52,7 @@
 **已知问题**
 
 - `/dry` 只跳过模型与 `output/`，**仍会执行云笔记扫描并下载**；首次测试会往 `pipeline/input/` 落真实笔记目录。这些目录被 `.gitignore` 的 `input/` 覆盖，不会进仓库，但会占本地空间。
-- `codex-wake.ps1` 与 `launch-auto.ps1` 里写死了本机路径（`E:\WorkBuddy\题目`、`E:\Program Files\Codex\codex.cmd`、profile `wb`），换机器需要改。
+- 当时的 PowerShell 启动器依赖部署机器上的路径和 profile；已在后续版本改成可移植默认值。
 - **发布版渲染层已同步**（同日补做）：`render.py` / `cli.py` / `latex.py` / `check.py` / `queue.py` 五个文件已与任务目录一致。注意 `latex.py` 必须一起换——新版 `cli.py` 调 `prerender(..., with_math=)`，只换前两个会报 `unexpected keyword argument 'with_math'`。同步后 `normalize_md` 自动修正、图片/表格渲染、块高实测（711 上限 / 680 安全线）均生效，`solve` / `answer` 子命令也一并可用。
 
 ## 2026-11-24 — 新增 API 版答题提示词：去掉哨兵与定时任务
@@ -152,7 +165,7 @@ README 的目录表与「两条链」段落同步列出两份提示词；该文�
 | --- | --- |
 | 两处触发 | `login()` 成功后调一次；另有一个 `DOMContentLoaded` 监听，只要 localStorage 里有 token，**刷新页面就再弹一次**。只删一处等于没删 |
 | 关闭方式不写状态 | 只有点「我知道了」才调 `markUpdateAsRead()`；点右上角 × 或点遮罩关闭都不写 `lastViewedUpdate`，下次照弹 |
-| 改错副本 | 8088 起的是 `E://WorkBuddy//中育Toolbox-独立版`，改 `repo-publish` 不会生效 |
+| 改错副本 | 8088 起的是 `<本机独立版目录>`，改 `repo-publish` 不会生效 |
 
 处理：整块删除，不再保留「只弹一次」的语义——
 - `index.js`：删掉 `login()` 里的调用、整个 `DOMContentLoaded` 监听、`parseDate` / `checkAndShowUpdateLog` / `loadUpdateLog` / `markUpdateAsRead` 四个函数（约 3.9 KB）；
@@ -165,7 +178,7 @@ README 的目录表与「两条链」段落同步列出两份提示词；该文�
 
 - 三份副本统一删除该 `if` 块，不再弹这个提示；账号类型判断在全项目已无残留引用（`grep accountVal[0]` = 0）。
 
-**同步范围**：`ZhongYuToolbox-main`、`repo-publish/web-toolbox`、`E://WorkBuddy//中育Toolbox-独立版`（8088 实际服务目录）。改前备份在 `.work/backup-20261122/`。
+**同步范围**：`ZhongYuToolbox-main`、`repo-publish/web-toolbox`、`<本机独立版目录>`（8088 实际服务目录）。改前备份在 `.work/backup-20261122/`。
 
 **验证**（8088 实时页面，伪造 token 后刷新等待 3 秒）：
 
@@ -287,7 +300,7 @@ canvas 2880x1800 | pages 1 | type image/webp | 55916 bytes | decoded 2880x1800
 
 - 完整可复制的提示词：目录职责、双哨兵监测（`watch` 常驻 + `wait` 叫醒）、逐任务的 a~g 步骤、多题并发派发、草稿格式、版式硬约束、物理「教辅体」格式、禁止项、失败处理、交付说明；
 - 路径按仓库结构重写：工作目录为 `pipeline/`，脚本仍是 `scripts/pipeline.py`（`pipeline.py` 的 `ANSWER_ROOT` 由脚本位置决定，所以从哪个目录调用都能定位 input/output）；
-- 去掉了原稿里的本地绝对路径（`E:/WorkBuddy/题目`）、本机讲义目录（`新建文件夹/`）与私人草稿引用，改用仓库内 `tools/answer-pipeline/examples/demo_答案.md` 作为格式参照。
+- 去掉了原稿里的本地绝对路径（`<本机流水线目录>`）、本机讲义目录（`新建文件夹/`）与私人草稿引用，改用仓库内 `tools/answer-pipeline/examples/demo_答案.md` 作为格式参照。
 
 README 同步：目录表新增该文档；「两条链」一节补充「作答这一环由上层 AI 按提示词完成，不在代码里」。
 
@@ -483,7 +496,7 @@ OSS 上传失败（11/16）：…/a2b4fb47-…_file.bin
 
 ## 2026-11-13（深夜）— 启动脚本改用真实流水线目录
 
-- `启动云笔记工具.bat` 原来固定监视仓库里的 `pipeline/`（样例），现在改为**自动探测** `%PIPELINE_ROOT%`（默认 `E://WorkBuddy`）下第一个含 `html2note.js` 的目录；找不到才回退到仓库样例。底部信息会打印实际监听目录。
+- `启动云笔记工具.bat` 原来固定监视仓库里的 `pipeline/`（样例），现在改为**自动探测** `%PIPELINE_ROOT%`（当时指向本机工作目录）下第一个含 `html2note.js` 的目录；找不到才回退到仓库样例。底部信息会打印实际监听目录。
 - 刻意**不**把中文目录名写进脚本：UTF-8 批处理里 `chcp 65001` 会让 cmd 的行读取按字节偏移错位，实测会报 `'65001' is not recognized` 与「无法初始化设备 PRN」，路径也解析不出来。自动探测既保持脚本纯 ASCII，又能命中中文目录。
 
 ## 2026-11-13（晚）— 改为不脱敏：仓库直接带真实接口地址

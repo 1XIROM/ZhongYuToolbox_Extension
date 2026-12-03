@@ -304,12 +304,15 @@ def _render_one(cfg: Config, src: Path, title_override: str, args):
         say(f"[render] 找不到答案文件：{src}")
         return 2, log
     text = src.read_text(encoding="utf-8")
+    general = getattr(args, "general", False)
+    if general and text.lstrip().startswith("<!-- format: general -->"):
+        text = text.lstrip().partition("\n")[2].lstrip()
     text, fixes = normalize_md(text)
     for f in fixes:
         say(f"[lint] 已自动修正：{f}")
     title = title_override or read_title(text)
 
-    fatal, warn = lint_md(text)
+    fatal, warn = lint_md(text, general=general)
     for w in warn:
         say(f"[lint] 提醒：{w}")
     if fatal:
@@ -318,7 +321,7 @@ def _render_one(cfg: Config, src: Path, title_override: str, args):
         say("[render] 草稿有会让结构出错的问题，先修再渲染（省一次白渲染）。")
         return 2, log
 
-    blocks = parse_answers(text)
+    blocks = parse_answers(text, general=general)
     if not blocks:
         say("[render] 未解析到任何题块，请检查 Markdown 的 `## 标题` 格式。")
         return 2, log
@@ -354,7 +357,8 @@ def _render_one(cfg: Config, src: Path, title_override: str, args):
     stem = args.name or src.stem.replace("_答案", "")
     target = cfg.output_dir if args.direct else cfg.staging
     target.mkdir(parents=True, exist_ok=True)
-    dest = target / f"{stem}_答案横版.html"
+    # 成品名＝「编号 概述」，不再带 _答案/_答案横版（用户 2026-11-29 明确）。
+    dest = target / f"{stem}.html"
     html = build_html(text, title, cfg.layout, prerendered_body=body, extra_css=extra_css)
     dest.write_text(html, encoding="utf-8")
 
@@ -365,7 +369,7 @@ def _render_one(cfg: Config, src: Path, title_override: str, args):
     _report_layout(say, heights, usable_height_px(cfg.layout), blocks)
 
     if args.check:
-        ok, problems, stats = check_html(dest, str(src))
+        ok, problems, stats = check_html(dest, str(src), general=general)
         limit = usable_height_px(cfg.layout)
         # 允许题内跨页，所以只有撑过两页才算排版硬伤。
         # 跨页不限：块高不再作为不通过的理由，只在上面按页数提示。
@@ -430,7 +434,7 @@ def cmd_render(cfg: Config, args, out: Reporter) -> int:
 
 def cmd_check(cfg: Config, args, out: Reporter) -> int:
     p = Path(args.html)
-    ok, problems, stats = check_html(p, args.md)
+    ok, problems, stats = check_html(p, args.md, general=args.general)
     out(f"[check] {p.name}")
     out(f"  题块 {stats.get('pages')} / 标题 {stats.get('h2')} / "
         f"公式节点 {stats.get('katex')}（草稿应有 {stats.get('math_expected')}）/ "
@@ -446,7 +450,7 @@ def cmd_check(cfg: Config, args, out: Reporter) -> int:
 
 
 def cmd_publish(cfg: Config, args, out: Reporter) -> int:
-    ok = publish(cfg, args.html, args.md, force=getattr(args, "force", False)) is not None
+    ok = publish(cfg, args.html, args.md, force=getattr(args, "force", False), general=args.general) is not None
     return 0 if ok else 1
 
 
@@ -681,6 +685,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     r = sub.add_parser("render", parents=[common],
                        help="Markdown 答案转横版 HTML（默认写入缓存，可一次给多份并发渲染）")
+    r.add_argument("--general", action="store_true", help="使用通用内容版式")
     r.add_argument("markdown", nargs="+", help="一份或多份答案草稿")
     r.add_argument("--name", default=None, help="输出文件名前缀（仅单份时可用，默认取答案文件名）")
     r.add_argument("--title", default="", help="标题前缀，通常是试卷/笔记名称（仅单份时套用）")
@@ -695,10 +700,12 @@ def build_parser() -> argparse.ArgumentParser:
     r.add_argument("--direct", action="store_true", help="直接写 output，跳过缓存与校验（不推荐）")
 
     c = sub.add_parser("check", parents=[common], help="校验缓存成品（只报告，不移动）")
+    c.add_argument("--general", action="store_true", help="使用通用内容版式")
     c.add_argument("html")
     c.add_argument("--md", default=None, help="对应草稿，用于核对公式数量")
 
     pb = sub.add_parser("publish", parents=[common], help="校验通过后把缓存成品移入 output")
+    pb.add_argument("--general", action="store_true", help="使用通用内容版式")
     pb.add_argument("html")
     pb.add_argument("--md", default=None, help="对应草稿，用于核对公式数量")
     pb.add_argument("--force", action="store_true",

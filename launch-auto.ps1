@@ -1,15 +1,26 @@
 ﻿param([switch]$Dry)
 $ErrorActionPreference = "Continue"
 
-$HERE = Split-Path -Parent $MyInvocation.MyCommand.Path
-$PipelineRoot = "E:\WorkBuddy"
+$HERE = $PSScriptRoot
+$PipelineRoot = $env:ZY_WB_SCAN_ROOT
 $BaseBat  = Join-Path $HERE "启动云笔记工具.bat"
 $WakePs1  = Join-Path $HERE "codex-wake.ps1"
 
-$WatchDir = $null
-foreach ($d in (Get-ChildItem -LiteralPath $PipelineRoot -Directory -ErrorAction SilentlyContinue)) {
-    if (Test-Path -LiteralPath (Join-Path $d.FullName "html2note.js")) { $WatchDir = $d.FullName; break }
+$WatchDir = $env:ZY_WB_PIPELINE_DIR
+if (-not $WatchDir -and $PipelineRoot) {
+    foreach ($d in (Get-ChildItem -LiteralPath $PipelineRoot -Directory -ErrorAction SilentlyContinue)) {
+        if (Test-Path -LiteralPath (Join-Path $d.FullName "html2note.js") -PathType Leaf) {
+            $WatchDir = $d.FullName
+            break
+        }
+    }
 }
+if (-not $WatchDir) { $WatchDir = Join-Path $HERE "pipeline" }
+if (-not (Test-Path -LiteralPath (Join-Path $WatchDir "html2note.js") -PathType Leaf)) {
+    throw "Pipeline directory does not contain html2note.js: $WatchDir"
+}
+$WatchDir = (Resolve-Path -LiteralPath $WatchDir).Path
+$env:ZY_WB_PIPELINE_DIR = $WatchDir
 
 Write-Host "============================================================"
 Write-Host "  Toolbox + Codex auto-answer"
@@ -20,7 +31,6 @@ Write-Host ""
 
 if (-not (Test-Path -LiteralPath $BaseBat)) { Write-Host "[warn ] base launcher not found: $BaseBat" }
 if (-not (Test-Path -LiteralPath $WakePs1)) { Write-Host "[warn ] codex-wake.ps1 not found: $WakePs1" }
-if (-not $WatchDir)                         { Write-Host "[warn ] no html2note.js under $PipelineRoot -- edit PipelineRoot" }
 
 # 已有答题器在跑 = 锁文件里的 PID 还活着且是 PowerShell（不看命令行，避免把
 # 自己或别的 grep 进程误判成答题器）。
@@ -42,7 +52,7 @@ if ($Dry) {
 } else {
     if (Test-Path -LiteralPath $BaseBat) {
         Write-Host "[step ] 1-3) starting original launcher (reused as-is)"
-        Start-Process -FilePath "cmd.exe" -ArgumentList @("/c", ("`"{0}`"" -f $BaseBat)) -WorkingDirectory $HERE | Out-Null
+        Start-Process -FilePath "cmd.exe" -ArgumentList @("/c", ("`"{0}`"" -f $BaseBat)) -WorkingDirectory $HERE -WindowStyle Hidden | Out-Null
     } else {
         Write-Host "[skip ] base launcher missing, 1-3 not started"
     }
@@ -57,7 +67,7 @@ if ($Dry) {
     } else {
         $inner = 'powershell -NoProfile -ExecutionPolicy Bypass -File "{0}" -Root "{1}"' -f $WakePs1, $WatchDir
         Write-Host "[start] codex-wake ..."
-        Start-Process -FilePath "cmd.exe" -ArgumentList @("/k", $inner) -WorkingDirectory $HERE | Out-Null
+        Start-Process -FilePath "cmd.exe" -ArgumentList @("/k", $inner) -WorkingDirectory $HERE -WindowStyle Hidden | Out-Null
     }
 }
 

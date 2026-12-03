@@ -23,7 +23,7 @@ PAGE_MARK = "\n"
 DOC_TAIL = "\n</body>\n</html>\n"
 
 _IMG_MIME = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
-             ".webp": "image/webp", ".gif": "image/gif"}
+             ".webp": "image/webp", ".gif": "image/gif", ".svg": "image/svg+xml"}
 _IMG_MAX_BYTES = 4 * 1024 * 1024
 
 
@@ -47,7 +47,24 @@ def img_tag(raw: str, alt: str = "") -> Optional[str]:
               base64.b64encode(p.read_bytes()).decode()
     except Exception:
         return None
-    cls = ' class="inline-figure"' if alt.strip() else ""
+    # 宽幅图（周期表、流程图这类）按行宽铺满，否则会被 230px 的高度上限压成
+    # 一条细带子，字全糊在一起。判断依据是宽高比，不依赖具体文件名。
+    # alt 里写「大图」可把高度上限从 480px 放到 600px：周期表这类信息密度高的图
+    # 缩到 480 就读不清拼音与电子排布了；默认仍用 480，避免普通流程图独占一页。
+    tall = ""
+    if "大图" in alt:
+        alt = alt.replace("大图", "").strip()
+        tall = " tall"
+    wide = ""
+    try:
+        from PIL import Image as _Image
+        with _Image.open(p) as _im:
+            _w, _h = _im.size
+        if _w and _h and (_w / _h) >= 1.35:
+            wide = " wide"
+    except Exception:
+        pass
+    cls = f' class="inline-figure{wide}{tall}"'
     return f'<img{cls} src="{uri}" alt="{alt}">'
 
 
@@ -92,8 +109,18 @@ def css_for(layout: Layout) -> str:
   tr {{ break-inside: avoid; page-break-inside: avoid; }}
   thead {{ display: table-header-group; }}
   img {{ max-width: 100%; height: auto; }}
+  /* 图片必须整张留在同一页：高度已封顶（≤560px，单页可用约 680px），
+     但若恰好落在页底，仍会被切开——加 avoid 让整张图顺延到下一页。 */
   img.inline-figure {{ display: block; margin: 10px auto; max-height: 230px;
-    border: 1px solid #ddd; }}
+    border: 1px solid #ddd; break-inside: avoid; page-break-inside: avoid; }}
+  /* 图片单独成段时，包裹它的 <p> 也要整段顺延，否则图片照样从中间被切开 */
+  p:has(> img.inline-figure) {{ break-inside: avoid; page-break-inside: avoid; }}
+  /* 整段只有一张图时的块级容器：avoid 真正生效的那一层 */
+  .figure {{ break-inside: avoid; page-break-inside: avoid; }}
+  /* 宽图（周期表、流程图）：按版心宽度等比放大，但高度封顶 480px，
+     否则一张图会独占一页、把前后文字挤成孤行。 */
+  img.inline-figure.wide {{ max-height: 440px; width: auto; max-width: 100%; }}
+  img.inline-figure.wide.tall {{ max-height: 560px; }}
   hr {{ border: 0; border-top: 1px solid #ccc; margin: 14px 0; }}
   .answer-line {{ font-size: {_pt(layout.answer_pt)}; }}
   .analysis {{ font-size: {_pt(layout.analysis_pt)}; line-height: 1.6; }}
@@ -231,7 +258,7 @@ def _strip_answer_label(line: str) -> str:
     return v.replace("**", "").strip()
 
 
-def parse_answers(md_text: str) -> List[dict]:
+def parse_answers(md_text: str, *, general: bool = False) -> List[dict]:
     """按 `## 标题` 切题块。
 
     `## 第 N 题（题型）` 是常规形态；`## 追问：…` 这类无编号的补充块
@@ -245,12 +272,14 @@ def parse_answers(md_text: str) -> List[dict]:
             continue
         title_text = heading.group(1).strip()
         head = re.match(r"第\s*(\d+)\s*题[（(]([^）)]+)[）)]", title_text)
+        if general:
+            head = None
         block = {"num": head.group(1) if head else None,
                  "qtype": head.group(2) if head else None,
                  "heading": title_text,
                  "stem": [], "opts": [], "answer": [], "key": "", "why": [],
-                 "quotes": [], "scope": ""}
-        mode = "stem"
+                 "quotes": [], "scope": "", "general": general}
+        mode = "why" if general else "stem"
         raw_lines = part[heading.end():].splitlines()
         i = 0
         while i < len(raw_lines):
@@ -258,9 +287,13 @@ def parse_answers(md_text: str) -> List[dict]:
             i += 1
             line = raw.strip()
             if not line or line == "---":
+                # 题干里的空行保留为段落分隔：英语、语文的长题干分段后
+                # 才不会挤成一整块；其他区域仍按原样跳过。
+                if not line and mode == "stem" and block["stem"] and block["stem"][-1] != "":
+                    block["stem"].append("")
                 continue
             # 旧草稿可能残留「易错点」段落，按最新要求一律不输出
-            if re.match(r"^(\*\*)?(【)?易错点", line):
+            if not general and re.match(r"^(\*\*)?(【)?易错点", line):
                 continue
             if line.startswith("> "):
                 block["quotes"].append(line[2:].strip())
@@ -269,17 +302,17 @@ def parse_answers(md_text: str) -> List[dict]:
                 block["opts"].append(line[2:])
                 mode = "opts"
                 continue
-            if line.startswith("**答案"):
+            if not general and line.startswith("**答案"):
                 val = _strip_answer_label(line)
                 if val:
                     block["answer"].append(val)
                 mode = "ans"
                 continue
-            if line.startswith("**关键结果**"):
+            if not general and line.startswith("**关键结果**"):
                 block["key"] = re.sub(r"^\*\*关键结果\*\*[：:]\s*", "", line).strip()
                 mode = "key"
                 continue
-            if line.startswith("**解析**"):
+            if not general and line.startswith("**解析**"):
                 # `**解析**：正文` 这种写在标签同一行的草稿很常见，
                 # 旧逻辑只切模式、把冒号后的正文整段丢掉，成品里解析凭空缺一段。
                 rest = re.sub(r"^\*\*解析\*\*[：:]\s*", "", line).strip()
@@ -287,7 +320,7 @@ def parse_answers(md_text: str) -> List[dict]:
                     block["why"].append(rest)
                 mode = "why"
                 continue
-            if line.startswith("**高中范围**"):
+            if not general and line.startswith("**高中范围**"):
                 block["scope"] = re.sub(r"^\*\*高中范围\*\*[：:]\s*", "", line).strip()
                 mode = "scope"
                 continue
@@ -339,21 +372,39 @@ def render_block(b: dict, title: str = "") -> str:
         head = f'{inline_md(title)} · {head}'
     out = ['<section class="page">', f'  <h2>{head}</h2>']
     if b["stem"]:
-        out.append(f'  <p>{inline_md(" ".join(b["stem"]))}</p>')
+        paras, cur = [], []
+        for seg in b["stem"]:
+            if seg == "":
+                if cur:
+                    paras.append(" ".join(cur))
+                    cur = []
+            else:
+                cur.append(seg)
+        if cur:
+            paras.append(" ".join(cur))
+        for para in paras:
+            out.append(f'  <p>{inline_md(para)}</p>')
     if b["opts"]:
         out.append('  <ul>' + ''.join(f'<li>{inline_md(o)}</li>' for o in b["opts"]) + '</ul>')
-    ans = [a for a in b["answer"] if a] or [""]
-    out.append(f'  <p class="answer-line"><strong>答案：</strong>{inline_md(ans[0])}</p>')
-    for extra in ans[1:]:
-        out.append(f'  <p class="answer-line">{inline_md(extra)}</p>')
-    if b["key"]:
-        out.append(f'  <p><strong>关键结果：</strong>{inline_md(b["key"])}</p>')
-    out.append('  <h3>解析</h3>')
+    if not b.get("general"):
+        ans = [a for a in b["answer"] if a] or [""]
+        out.append(f'  <p class="answer-line"><strong>答案：</strong>{inline_md(ans[0])}</p>')
+        for extra in ans[1:]:
+            out.append(f'  <p class="answer-line">{inline_md(extra)}</p>')
+        if b["key"]:
+            out.append(f'  <p><strong>关键结果：</strong>{inline_md(b["key"])}</p>')
+        out.append('  <h3>解析</h3>')
     out.append('  <div class="analysis">')
+    # 有序列表跨段落续号：草稿里 `1.` `2.` `3.` 之间空一行是合法 Markdown
+    # （松散列表），但 parse_answers() 会把每条拆成独立的 ol 项；这里记住
+    # 上一个列表结束的编号，后续 ol 用 start= 接着数，否则每条都从 1 开始，
+    # 印出来就是「1. 1. 1. 1.」。遇到段落/表格/无序列表则重新从 1 计。
+    ol_next = 0
     for w in b["why"]:
         if isinstance(w, dict):
             kind = w.get("kind")
             if kind == "table":
+                ol_next = 0
                 head, *body = w["rows"]
                 out.append('    <table><thead><tr>' +
                            ''.join(f'<th>{inline_md(c)}</th>' for c in head) +
@@ -362,11 +413,23 @@ def render_block(b: dict, title: str = "") -> str:
                     out.append('      <tr>' + ''.join(f'<td>{inline_md(c)}</td>' for c in r) + '</tr>')
                 out.append('    </tbody></table>')
             elif kind == "ul":
+                ol_next = 0
                 out.append('    <ul>' + ''.join(f'<li>{inline_md(x)}</li>' for x in w["items"]) + '</ul>')
             elif kind == "ol":
-                out.append('    <ol>' + ''.join(f'<li>{inline_md(x)}</li>' for x in w["items"]) + '</ol>')
+                start = ol_next + 1
+                attr = f' start="{start}"' if start > 1 else ""
+                out.append(f'    <ol{attr}>' + ''.join(f'<li>{inline_md(x)}</li>' for x in w["items"]) + '</ol>')
+                ol_next += len(w["items"])
             continue
-        out.append(f'    <p>{inline_md(w)}</p>')
+        ol_next = 0
+        # 整段只有一张图时用块级容器包住：Chrome 打印对 <img> 自身的
+        # break-inside 不买账，只有外层块级盒子设了 avoid，图才会整张顺延。
+        if b.get("general") and w.startswith("### "):
+            out.append(f'    <h3>{inline_md(w[4:])}</h3>')
+        elif re.fullmatch(r"\s*!\[[^\]]*\]\([^)]+\)\s*", w):
+            out.append(f'    <div class="figure">{inline_md(w)}</div>')
+        else:
+            out.append(f'    <p>{inline_md(w)}</p>')
     out.append('  </div>')
     for q in b.get("quotes", []):
         out.append(f'  <blockquote>{inline_md(q)}</blockquote>')
@@ -388,7 +451,7 @@ def read_title(md_text: str) -> str:
     return ""
 
 
-def lint_md(md_text: str) -> tuple:
+def lint_md(md_text: str, *, general: bool = False) -> tuple:
     """渲染前体检草稿：把会被静默吞掉/漏渲染的写法一次性报出来。
 
     这些坑以前都是渲染完、跑 check、再截图才发现的，每踩一次就要多一轮
@@ -408,7 +471,7 @@ def lint_md(md_text: str) -> tuple:
         if "$" in h:
             fatal.append(f"第 {no} 行标题里有 `$`：标题按纯文字输出，公式不会渲染，成品会残留 $ 源码")
 
-    for i, ln in enumerate(lines, 1):
+    for i, ln in enumerate(lines if not general else (), 1):
         s = ln.strip()
         # `**答案：**` 是历史写法，_strip_answer_label 专门兼容过，能正常解析，
         # 所以只提醒统一；解析/高中范围/关键结果 的冒号包在 ** 里就真的读不到，
@@ -430,11 +493,11 @@ def lint_md(md_text: str) -> tuple:
         if bare.count("$") % 2:
             warn.append(f"第 {i} 行 `$` 个数是奇数，可能有公式没闭合")
 
-    if not any(re.match(r"^\s*\*\*答案", ln) for ln in lines):
+    if not general and not any(re.match(r"^\s*\*\*答案", ln) for ln in lines):
         fatal.append("整篇没有 `**答案**` 行")
-    if not any(re.match(r"^\s*\*\*解析", ln) for ln in lines):
+    if not general and not any(re.match(r"^\s*\*\*解析", ln) for ln in lines):
         fatal.append("整篇没有 `**解析**` 行")
-    if not any(re.match(r"^\s*\*\*高中范围", ln) for ln in lines):
+    if not general and not any(re.match(r"^\s*\*\*高中范围", ln) for ln in lines):
         warn.append("整篇没有 `**高中范围**` 行，check 会判缺内容")
     return fatal, warn
 

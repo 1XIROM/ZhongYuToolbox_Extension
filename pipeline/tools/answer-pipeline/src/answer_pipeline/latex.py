@@ -12,9 +12,11 @@ from __future__ import annotations
 import base64
 import os
 import re
+import secrets
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 import urllib.request
 from contextlib import contextmanager
@@ -72,7 +74,8 @@ def _chrome_slot(work: Path, slots: int = 4, timeout: float = 300.0):
             lock = FileLock(work / f".chrome{suffix}.lock", timeout=0)
             try:
                 lock.acquire()
-            except LockTimeout:
+            except (LockTimeout, OSError):
+                # 槽被占（含瞬时共享冲突）：换下一个槽，四个都忙就等下一轮。
                 continue
             try:
                 yield suffix
@@ -242,32 +245,94 @@ def prerender(body_html: str, page_css: str = "", *, chrome: Optional[str] = Non
     assets = assets or KatexAssets()
     work = Path(work_dir or assets.cache_dir)
     work.mkdir(parents=True, exist_ok=True)
+    pipe = os.environ.get("ANSWER_DOM_PIPE")
+    nonce = secrets.token_urlsafe(24) if pipe else None
+    policy = ""
+    if nonce:
+        policy = (
+            '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; '
+            f"script-src 'nonce-{nonce}'; style-src 'unsafe-inline'; "
+            "img-src data:; font-src data:; base-uri 'none'; form-action 'none'"
+            '">'
+        )
+
+    def script(js):
+        return (f'<script nonce="{nonce}">' if nonce else '<script>') + js + '</script>'
+
     scripts = ""
     if with_math:
         katex_js = assets.locate("katex.min.js").read_text(encoding="utf-8")
-        scripts += "<script>" + katex_js + "</script><script>" + _MATH_JS + "</script>"
+        scripts += script(katex_js)
+        # mhchem 扩展：让 \ce{...} 能写无机/离子/热化学方程式。文件缺失就跳过，
+        # 不影响普通公式（成品里 \ce 会原样留着，由 check 的 katex-error 计数兜住）。
+        try:
+            mhchem_js = assets.locate("mhchem.min.js").read_text(encoding="utf-8")
+        except Exception:
+            mhchem_js = ""
+        if mhchem_js:
+            scripts += script(mhchem_js)
+        math_js = _MATH_JS
+        if pipe:
+            # The generated .doc is the only region that contains user math.
+            math_js = math_js.replace("document.body, NodeFilter", "document.querySelector('.doc'), NodeFilter")
+        scripts += script(math_js)
     if measure:
-        scripts += "<script>" + _MEASURE_JS + "</script>"
+        scripts += script(_MEASURE_JS)
 
     with _chrome_slot(work) as suffix:
         profile = work / ("chrome-profile" + suffix)
         tmp = work / f"_prerender{suffix}.html"
         tmp.write_text(
-            "<!DOCTYPE html><html><head><meta charset='utf-8'><style>"
+            "<!DOCTYPE html><html><head><meta charset='utf-8'>" + policy + "<style>"
             + page_css + "\n" + assets.css()
             + "</style></head><body><div class='doc'>" + body_html
             + "</div>" + scripts
             + "</body></html>", encoding="utf-8")
-        r = subprocess.run(
-            [exe, "--headless=new", "--disable-gpu", "--no-sandbox",
-             "--user-data-dir=" + str(profile),
-             "--virtual-time-budget=8000", "--dump-dom", tmp.as_uri()],
-            capture_output=True, text=True, encoding="utf-8", errors="replace",
-            timeout=timeout)
-    dom = r.stdout or ""
-    m = re.search(r"<body[^>]*>([\s\S]*)</body>", dom, re.I)
-    if not m:
-        raise RuntimeError("预渲染未取到 DOM：" + (r.stderr or "")[-400:])
+        if pipe:
+            node = shutil.which("node")
+            if not node:
+                raise RuntimeError("???????? Node.js")
+            with tempfile.TemporaryDirectory(prefix="dom-pipe-", dir=work, ignore_cleanup_errors=True) as folder:
+                output = Path(folder) / "dom.html"
+                result = subprocess.run(
+                    [node, pipe, exe, "dom", str(tmp), str(output), folder],
+                    capture_output=True, text=True, encoding="utf-8", errors="replace",
+                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0), timeout=timeout)
+                if result.returncode or not output.is_file():
+                    raise RuntimeError(result.stderr.strip()[-600:] or "????????? DOM")
+                dom = output.read_text(encoding="utf-8")
+            m = re.search(r"<body[^>]*>([\s\S]*)</body>", dom, re.I)
+            expected = (["data-math-count="] if with_math else [])
+            if measure and 'class="page"' in body_html:
+                expected.append("data-block-heights=")
+            if not m or any(marker not in dom[:m.start(1)] for marker in expected):
+                raise RuntimeError("??? DOM ??????????????")
+        else:
+            # A startup failure can leave stdout and stderr empty. Retry with a
+            # fresh profile, isolated from any lingering browser process.
+            def run_browser(user_data):
+                return subprocess.run(
+                    [exe, "--headless=new", "--disable-gpu", "--no-sandbox",
+                     "--no-first-run", "--no-default-browser-check",
+                     "--user-data-dir=" + str(user_data),
+                     "--virtual-time-budget=8000", "--dump-dom", tmp.as_uri()],
+                    capture_output=True, text=True, encoding="utf-8", errors="replace",
+                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0), timeout=timeout)
+
+            first = run_browser(profile)
+            dom = first.stdout or ""
+            m = re.search(r"<body[^>]*>([\s\S]*)</body>", dom, re.I)
+            if first.returncode or not m:
+                with tempfile.TemporaryDirectory(prefix="chrome-retry-", dir=work, ignore_cleanup_errors=True) as fresh:
+                    second = run_browser(fresh)
+                dom = second.stdout or ""
+                m = re.search(r"<body[^>]*>([\s\S]*)</body>", dom, re.I)
+                if second.returncode or not m:
+                    error = (second.stderr or first.stderr or "").strip()[-400:]
+                    raise RuntimeError(
+                        f"预渲染未取到 DOM（{Path(exe).name} 首次退出码 {first.returncode}，"
+                        f"临时配置退出码 {second.returncode}，输出 {len(dom)} 字符）{error}"
+                    )
     body = re.sub(r"<script[\s\S]*?</script>", "", m.group(1))
     heights: list = []
     # 属性挂在 <body> 上，而 body 片段是从 <body ...> 之后截的，

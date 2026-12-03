@@ -25,16 +25,24 @@ class FileLock:
 
     def acquire(self) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        fh = open(self.path, "a+b")
         deadline = time.monotonic() + self.timeout
         while True:
+            # 打开这一步也要放进重试里：Windows 上另一个进程正持有该文件时，
+            # open 会以共享冲突（映射成 errno 13 Permission denied）失败，
+            # 与「抢不到锁」是同一件事——都是等一会儿就好，不该让上层崩掉。
+            fh = None
             try:
+                fh = open(self.path, "a+b")
                 self._lock(fh)
                 self._fh = fh
                 return
             except OSError:
+                if fh is not None:
+                    try:
+                        fh.close()
+                    except OSError:
+                        pass
                 if time.monotonic() >= deadline:
-                    fh.close()
                     raise LockTimeout(
                         f"等待锁超时（{self.timeout}s）：{self.path}，"
                         "可能有另一个进程正在处理队列"

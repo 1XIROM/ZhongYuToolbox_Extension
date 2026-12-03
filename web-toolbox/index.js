@@ -4158,6 +4158,16 @@ function renderExamPage(exams) {
         wrap.appendChild(nameSpan);
         wrap.appendChild(metaSpan);
         div.appendChild(wrap);
+        if (window.examSubmit?.canOpen(e)) {
+            const button = document.createElement('button');
+            button.type = 'button';
+            button.className = 'btn btn-sm btn-outline-primary ms-2';
+            button.textContent = '在线作答';
+            button.addEventListener('click', () => {
+                window.examSubmit.open(e, button, () => fetchExams(currentExamPage));
+            });
+            div.appendChild(button);
+        }
         examList.appendChild(div);
     });
 }
@@ -4189,6 +4199,15 @@ function goToExamPage(totalPages) {
 }
 
 // 快捷对答案：只显示「题号.答案」，每行 5 题，顿号分隔；再点一次返回题目
+let examPracticeContext;
+let examDetailLoad = 0;
+
+function startExamPractice() {
+    const context = examPracticeContext;
+    if (!context || context.token !== localStorage.getItem('token') || context.base !== window.API_BASE_URL) return;
+    window.examPractice.open(document.getElementById('examModalBody'), context, window.__examQuestions);
+}
+
 window.toggleQuickAnswers = function () {
     var body = document.getElementById('examModalBody');
     if (!body) return;
@@ -4214,6 +4233,12 @@ async function showExamQuestions(examName, examTaskId, examId) {
     const token = localStorage.getItem("token");
     const modalLabel = document.getElementById('examModalLabel');
     const modalBody = document.getElementById('examModalBody');
+    const load = ++examDetailLoad;
+    const base = window.API_BASE_URL;
+    examPracticeContext = null;
+    window.__examQuestions = [];
+    window.__examBodyBackup = '';
+    delete modalBody.dataset.qa;
 
     modalLabel.innerHTML = `${examName}
         <div class="d-inline-flex gap-1 ms-3" style="font-size:0.85rem;">
@@ -4226,6 +4251,7 @@ async function showExamQuestions(examName, examTaskId, examId) {
     modalBody.innerHTML = `<div class="text-center py-3 text-muted"><div class="spinner-border text-primary" role="status"></div><div class="mt-2">加载中...</div></div>`;
 
     const exam = await fetchExamTask(token, examTaskId);
+    if (load !== examDetailLoad) return;
     const r0 = (exam && exam.result) || {};
     const metaHtml = `<div class="d-flex flex-wrap gap-3 small text-muted mb-2">
             <span>开始 <span class="text-body fw-semibold">${fmtExamTime(r0.startTime)}</span></span>
@@ -4239,6 +4265,7 @@ async function showExamQuestions(examName, examTaskId, examId) {
     for (const group of exam.result.groups || []) {
         for (const q of group.questions) {
             let content = await fetchQstAnswerView(q.id);
+            if (load !== examDetailLoad) return;
 
             // 删除 toolBar
             const parser = new DOMParser();
@@ -4271,7 +4298,7 @@ async function showExamQuestions(examName, examTaskId, examId) {
             }
 
             const answerView = (window.answerChipsHTML ? window.answerChipsHTML(answerHTML, stem) : null) || answerHTML;
-            questions.push({ number: idx, stem, answer: answerView, answerRaw: answerHTML, explanation: explanationHTML, knowledge: knowledgeHTML });
+            questions.push({ id: q.id, number: idx, stem, answer: answerView, answerRaw: answerHTML, explanation: explanationHTML, knowledge: knowledgeHTML });
             idx++;
         }
     }
@@ -4283,7 +4310,9 @@ async function showExamQuestions(examName, examTaskId, examId) {
         return;
     }
 
-    let html = metaHtml + '<div class="container-fluid">';
+    examPracticeContext = { taskId: examTaskId, base, token };
+    let html = metaHtml + '<button type="button" class="btn btn-primary btn-sm mb-3" onclick="startExamPractice()">本地作答</button>'
+        + '<div class="container-fluid">';
     questions.forEach(q => {
         html += `
                     <div class="card mb-3">

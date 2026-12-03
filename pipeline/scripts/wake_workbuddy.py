@@ -22,12 +22,12 @@ import argparse
 import ctypes
 import ctypes.wintypes as wt
 import os
+import shutil
 import subprocess
 import sys
 import time
 from pathlib import Path
 
-WB_EXE = r"E:\Program Files\WorkBuddy\WorkBuddy.exe"
 ROOT = Path(__file__).resolve().parent.parent
 
 
@@ -267,9 +267,21 @@ def launch_workbuddy(exe=None, wait=25, title_part="WorkBuddy"):
     「已在前台」不作为跳过理由：存在前台判定为真、画面却抓不到的状态
     （DWM 隐藏 / 别的虚拟桌面），跳过就等于什么都不做。
     """
-    exe = exe or WB_EXE
-    if not os.path.exists(exe):
-        return False, f"找不到程序：{exe}"
+    exe = exe or os.environ.get("ZY_WORKBUDDY_EXE")
+    if not exe:
+        exe = shutil.which("WorkBuddy.exe")
+    if not exe:
+        candidates = []
+        for variable in ("ProgramFiles", "ProgramFiles(x86)"):
+            directory = os.environ.get(variable)
+            if directory:
+                candidates.append(Path(directory) / "WorkBuddy" / "WorkBuddy.exe")
+        local = os.environ.get("LOCALAPPDATA")
+        if local:
+            candidates.append(Path(local) / "Programs" / "WorkBuddy" / "WorkBuddy.exe")
+        exe = next((str(path) for path in candidates if path.is_file()), None)
+    if not exe or not Path(exe).is_file():
+        return False, "找不到 WorkBuddy.exe；请设置 ZY_WORKBUDDY_EXE 或使用 --exe。"
 
     # 不做「已在前台就跳过」的判断：实测存在「前台判定为真、画面却抓不到」
     # 的状态（窗口被 DWM 隐藏/在另一个虚拟桌面），这时跳过拉起等于什么都不做。
@@ -774,7 +786,7 @@ def main():
     ap.add_argument("--wait", type=int, default=180,
                     help="等输入框出现的最长秒数（对话生成中时底部没有输入框），默认 180")
     ap.add_argument("--exe", default=None,
-                    help=f"WorkBuddy 可执行文件路径，默认 {WB_EXE}")
+                    help="WorkBuddy 可执行文件路径（默认从 ZY_WORKBUDDY_EXE、PATH 或标准安装目录查找）")
     args = ap.parse_args()
 
     dpi = set_dpi_aware()
