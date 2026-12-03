@@ -39,22 +39,26 @@
       原图上字号仍偏小就裁出局部、放大 3～6 倍再读（`ffmpeg -vf "crop=W:H:X:Y,scale=…:flags=lanczos"`）；
       图形类条件（波形折点、角度标注、坐标轴刻度）必须放大核准，不能凭一眼印象。
       题干或图形被页面边界裁掉、无法确定内容的，不要猜，直接略去该题，并在报告里注明。
-   b. 把答案写成 .workbuddy/auto/drafts/<任务label>_答案.md，严格按下面【草稿格式】。
+   b. 把答案写成 .workbuddy/auto/drafts/<编号> <概述>.md，严格按下面【草稿格式】。
+      <编号> 取素材目录名里 ds 后面那个数字（`20261128152833_ds 144.1_80ab3046` → `144.1`），
+      **不写 ds、不补零**；<概述> 取 4～12 字概括题干；两者之间一个空格；
+      文件名里不出现「答案」「答案横版」。成品同名，只换扩展名。
    c. python scripts/pipeline.py render "<草稿路径>" --title "<学科 · 主题>" --check
       一条命令完成：草稿体检（lint）→ 渲染 → 结构校验 → 每块高度实测。
       默认写入 staging，不要加 --direct。
       判据三条同时满足才算过：没有「[lint] 阻断」、每块都打 ✓、末行「结果：通过，可以 publish」。
       - 有「阻断」时会直接拒渲（exit 2），按提示改写法，别硬渲；
-      - 块高超 711px 会判未通过并给出「需压掉 N 行」，按提示压缩后重跑同一条命令；
+      - 块高只报「占 N 页」，**跨页没有上限**，不要为了收进单页删内容；
+        只有末页只剩一两行时才压掉一两行，压的顺序：合并短段落 → 正文 `\dfrac` 改 `\frac` → 收并列句；
       - 高度是浏览器实测值，**不要再截图量高度**。
    d. 只有想确认「公式没溢出右边界／没被拆成两行」时才截一次图抽检，其余情况跳过。
    e. 不合格回到 b 改稿重跑 c～d，合格才继续。
    f. python scripts/pipeline.py publish "<staging 的 html>" --md "<草稿路径>"
       **发布即终版**：进了 `output/` 就不再修改。所以 publish 之前必须把该做的全做完——
-      `render --check` 通过、块高合适、需要时抽检过排版，不许指望"先发一版再改"。
+      `render --check` 通过、版面确认无误、需要时抽检过排版，不许指望"先发一版再改"。
       同名成品默认**拒绝覆盖**（publish 会直接返回失败），确需替换要加 `--force`，
       而且只有用户明确要求时才允许这么做。
-   g. python scripts/pipeline.py done "<queue 里的 json 路径>" --md "<草稿路径>" --html "output/<同名 html>"
+   g. python scripts/pipeline.py done "<queue 里的 json 路径>" --md "<草稿路径>" --html "output/<编号> <概述>.html"
 5. 队列空了回到监测，不要停下来等人下指令。
 
 【多题并发】待答 ≥2 条时不要一条一条串行做——读图写稿最费时间，串行是 N 倍，并行接近 1 倍。
@@ -62,7 +66,7 @@
    - 素材目录绝对路径 + 主素材文件名（`resources.json` 里的 primary_file，通常是 `00_screenshot.png`）；
    - 明确「`00_data.mdb`/`00_lock.mdb`/`00_snapshot.bin` 一律忽略，不要解析，也不要联网下载」；
    - 让它先 Read 本文件与 `.workbuddy/auto/drafts/格式示例_物理_答案.md`，再动笔；
-   - 草稿写到 `.workbuddy/auto/drafts/<label>_答案.md`；
+   - 草稿写到 `.workbuddy/auto/drafts/<编号> <概述>.md`（编号不写 ds，概述 ≤12 字）；
    - 允许它自己跑 `render "<草稿>" --check` 反复自查（多进程并发已加缓冲槽位与文件锁，安全），
      但**禁止** `publish` / `done` / 改 `queue`、`manifest.json`、`input/`、`output/`——队列状态由主线统一改；
    - 要求它改到「结果：通过，可以 publish」为止，并在交回时报题数、块数、各块高度。
@@ -80,7 +84,14 @@
 - 末段写 `**高中范围**：…`，说明本题用到的知识边界。
 - 公式一律写成行内 `$...$`，禁止 `$$...$$`、`\[ \]`、`\( \)`，也不要用 Unicode 上下标拼公式。
 - 中文引号用全角 “ ”，不要用英文直引号。
-- 化学方程式、可逆箭头等放在 `$...$` 内；`\xrightarrow`、`\rightleftharpoons` 不能塞进 `\mathrm{}`，KaTeX 也不支持 `\xrightleftharpoons`，可逆箭头带条件用 `\underset{\Delta}{\overset{\mathrm{V_2O_5}}{\rightleftharpoons}}`。
+- 无机、离子、热化学方程式用 mhchem：`$\ce{CaCO3 + 2HCl -> CaCl2 + H2O + CO2 ^}$`，
+  沉淀写 `v`、气体写 `^`，条件写在箭头上 `->[浓硫酸][\Delta]`，可逆写 `<=>`。
+  `v`/`^` 只在 `\ce{}` 里是箭头，与 `\downarrow`/`\uparrow` 不能混用。
+- 含环有机物用 `scripts/chem_draw.py` 出键线式（须系统 Python 3.14，主解释器没有 RDKit）：
+  `"C:/Users/38253/AppData/Local/Programs/Python/Python314/python.exe" scripts/chem_draw.py --smiles "<SMILES>" --out "<临时目录>/x.png" --label "<中文名>"`；
+  反应式 `--reaction "A.B>>C.%H2O" --condition "浓硫酸\n△"`。
+- 链状带侧链的结构式用 KaTeX 竖挂：`\mathrm{CH_3{-}\overset{OH}{\overset{\big\vert}{CH}}{-}CH_3}`，
+  取代基与碳之间要有竖线，不用括号写法。
 
 【版式硬约束】
 - 横向 A4，每页至多一题，每个题块强制另起一页（允许题内跨页）。
