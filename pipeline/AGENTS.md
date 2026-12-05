@@ -6,9 +6,9 @@
 
 ## 0. 边界
 
-- 工作根目录 `E:\WorkBuddy\题目`（下称 ROOT）。所有相对路径以它为准；从别处启动时，命令前加
-  `cd /d "E:\WorkBuddy\题目" &&`。
-- 只在 ROOT 内读写素材、草稿、输出。**不要碰** `E:\WorkBuddy\中育Toolbox-独立版`。
+- 工作根目录 `pipeline/`（下称 ROOT）。所有相对路径以它为准；从别处启动时，命令前加
+  `cd /d "<流水线根目录>" &&`。
+- 只在 ROOT 内读写素材、草稿、输出。只操作当前实例。
 - 你不常驻：素材由外部程序（html2note）下载好并入了队列，你被调用一次就处理完退出。
   **不要挂哨兵、不要定时轮询、不要等新素材**。
 - **无人值守**：中途不要向用户提问、不要等确认。遇到不确定的地方按 §3/§4 的规则就地处理
@@ -19,7 +19,7 @@
 ## 1. 一次任务的标准流程
 
 ```bash
-cd /d "E:\WorkBuddy\题目"
+cd /d "<流水线根目录>"
 python scripts/pipeline.py status
 ```
 
@@ -143,10 +143,10 @@ python scripts/pipeline.py skip "<queue json>" --reason "…"   # 确认无需�
   下标与电荷，比手写 `\mathrm{}` 短且不易错（渲染器已注入 `mhchem.min.js`）。
   `v`/`^` 只在 `\ce{}` 里是箭头；`\downarrow` 在 `\ce{}` 里也不认——两套不要混用。
 - **含环的有机物一律画键线式**，用封装命令，不要自己写 RDKit/matplotlib。
-  必须用系统 Python 3.14（主解释器没 RDKit）：
+  请使用已安装 RDKit 和 Pillow 的 Python 环境：
 
   ```bash
-  "C:/Users/38253/AppData/Local/Programs/Python/Python314/python.exe" scripts/chem_draw.py \
+  python scripts/chem_draw.py \
       --smiles "Cc1ccccc1" --out ".workbuddy/auto/tmp/<题号>/甲苯.png" --label "甲苯"
   ```
 

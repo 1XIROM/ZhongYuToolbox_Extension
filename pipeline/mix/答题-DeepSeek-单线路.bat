@@ -1,5 +1,6 @@
 @echo off
 setlocal EnableExtensions
+set "MIX_ENTRYPOINT=%~f0"
 chcp 65001 >nul
 set "PYTHONIOENCODING=utf-8"
 title Cloud note answer - DeepSeek Harness

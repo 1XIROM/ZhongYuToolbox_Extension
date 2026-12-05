@@ -41,7 +41,7 @@ PYTHONPATH=src python -m answer_pipeline.cli status
 需要本机有 Chrome / Edge / Chromium 之一（用于 KaTeX 预渲染）。找不到时可用环境变量指定：
 
 ```bash
-export ANSWER_CHROME="/path/to/chrome"     # Windows: set ANSWER_CHROME=C:\...\chrome.exe
+export ANSWER_CHROME="/path/to/chrome"     # Windows: set ANSWER_CHROME=<Chrome 安装目录>\chrome.exe
 ```
 
 KaTeX 资源已随包内置（`assets/katex/`，约 600 KB），首次运行无需联网。
@@ -133,7 +133,7 @@ answer done   .workbuddy/auto/queue/xxx.json --md drafts/xxx_答案.md \
   },
   "settle_seconds": 2.0,
   "lock_timeout": 30,
-  "chrome_path": "C:/Program Files/Google/Chrome/Application/chrome.exe",
+  "chrome_path": "<Chrome 安装目录>/chrome.exe",
   "katex_dir": "/opt/katex"
 }
 ```

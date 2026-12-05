@@ -1,12 +1,13 @@
 const { spawn } = require('node:child_process');
-const { writeFile } = require('node:fs/promises');
-const { join } = require('node:path');
+const { mkdir, writeFile } = require('node:fs/promises');
+const http = require('node:http');
+const { isAbsolute, join, relative, resolve } = require('node:path');
 const { setTimeout: delay } = require('node:timers/promises');
 const { pathToFileURL } = require('node:url');
 
 // Chromium's private, NUL-delimited DevTools pipe works independently of its
 // console output. Pass the document through a file and never open a debug port.
-async function render(executable, kind, source, output, profile, noSandbox = false) {
+function openBrowser(executable, profile, noSandbox = false) {
   const browser = spawn(executable, [
     '--headless=new', '--disable-gpu', '--no-first-run', '--no-default-browser-check',
     // Keep Chrome in this process tree so an elevated launch preserves its CDP pipes.
@@ -23,6 +24,7 @@ async function render(executable, kind, source, output, profile, noSandbox = fal
   let failure;
   let onLoad;
   let loadedFailure;
+  let eventSession;
   let handshake = false;
   let timer;
 
@@ -65,7 +67,7 @@ async function render(executable, kind, source, output, profile, noSandbox = fal
         if (message.error) response.reject(new Error(message.error.message));
         else response.resolve(message.result);
       }
-      if (message.method === 'Page.loadEventFired') onLoad?.();
+      if (message.method === 'Page.loadEventFired' && message.sessionId === eventSession) onLoad?.();
     }
   });
 
@@ -78,37 +80,52 @@ async function render(executable, kind, source, output, profile, noSandbox = fal
     });
   }
 
-  try {
-    timer = setTimeout(() => fail(new Error('browser did not finish rendering within 40 seconds')), 40000);
-    await call('Browser.getVersion');
-    handshake = true;
-    const { targetId } = await call('Target.createTarget', { url: 'about:blank' });
-    const { sessionId } = await call('Target.attachToTarget', { targetId, flatten: true });
-    const page = (method, params) => call(method, params, sessionId);
-    await page('Page.enable');
-    const loaded = new Promise((resolve, reject) => { onLoad = resolve; loadedFailure = reject; });
-    // Observe a rejection even when navigation fails before awaiting the load event.
-    loaded.catch(() => {});
-    const { errorText } = await page('Page.navigate', { url: pathToFileURL(source).href });
-    if (errorText) throw new Error(errorText);
-    await loaded;
-    const evaluated = await page('Runtime.evaluate', {
-      expression: `document.fonts.ready.then(() => ${kind === 'dom' ? 'document.documentElement.outerHTML' : 'true'})`,
-      awaitPromise: true,
-      returnByValue: true,
-    });
-    if (evaluated.exceptionDetails || evaluated.result?.value === undefined) {
-      throw new Error('the local document did not finish loading');
-    }
-    if (kind === 'dom') {
-      await writeFile(output, evaluated.result.value, 'utf8');
-    } else {
-      const { data } = await page('Page.printToPDF', {
-        displayHeaderFooter: false, printBackground: true, preferCSSPageSize: true,
+  async function render(kind, source, output) {
+    let targetId;
+    try {
+      timer = setTimeout(() => fail(new Error('Chromium render exceeded 40 seconds')), 40000);
+      if (!handshake) {
+        await call('Browser.getVersion');
+        handshake = true;
+      }
+      ({ targetId } = await call('Target.createTarget', { url: 'about:blank' }));
+      const { sessionId } = await call('Target.attachToTarget', { targetId, flatten: true });
+      eventSession = sessionId;
+      const page = (method, params) => call(method, params, sessionId);
+      await page('Page.enable');
+      const loaded = new Promise((resolve, reject) => { onLoad = resolve; loadedFailure = reject; });
+      // Observe a rejection even when navigation fails before awaiting the load event.
+      loaded.catch(() => {});
+      const { errorText } = await page('Page.navigate', { url: pathToFileURL(source).href });
+      if (errorText) throw new Error(errorText);
+      await loaded;
+      const evaluated = await page('Runtime.evaluate', {
+        expression: `document.fonts.ready.then(() => ${kind === 'dom' ? 'document.documentElement.outerHTML' : 'true'})`,
+        awaitPromise: true,
+        returnByValue: true,
       });
-      await writeFile(output, Buffer.from(data, 'base64'));
+      if (evaluated.exceptionDetails || evaluated.result?.value === undefined) {
+        throw new Error('the local document did not finish loading');
+      }
+      if (kind === 'dom') {
+        await writeFile(output, evaluated.result.value, 'utf8');
+      } else {
+        const { data } = await page('Page.printToPDF', {
+          displayHeaderFooter: false, printBackground: true, preferCSSPageSize: true,
+        });
+        await writeFile(output, Buffer.from(data, 'base64'));
+      }
+    } finally {
+      onLoad = loadedFailure = eventSession = undefined;
+      try {
+        if (targetId && !failure) await call('Target.closeTarget', { targetId });
+      } finally {
+        clearTimeout(timer);
+      }
     }
-  } finally {
+  }
+
+  async function close() {
     clearTimeout(timer);
     if (handshake && !failure) input.write(JSON.stringify({ id: ++serial, method: 'Browser.close' }) + '\0');
     else browser.kill();
@@ -116,19 +133,128 @@ async function render(executable, kind, source, output, profile, noSandbox = fal
     if (browser.exitCode === null && browser.signalCode === null) browser.kill();
     await closed;
   }
+  return { render, close };
+}
+
+function renderer(executable, work) {
+  let browser;
+  let epoch = 0;
+  let relaxed = false;
+  return {
+    async render(kind, source, output) {
+      for (let attempt = 0; attempt < 2; attempt++) {
+        try {
+          if (!browser) browser = openBrowser(executable, join(work, `profile-${++epoch}`), relaxed);
+          await browser.render(kind, source, output);
+          return;
+        } catch (error) {
+          await browser?.close();
+          browser = undefined;
+          if (process.platform === 'win32' && error.sandboxRetry) relaxed = true;
+          if (attempt === 1) throw error;
+        }
+      }
+    },
+    async close() { await browser?.close(); },
+  };
+}
+
+async function daemon(executable, work, workspace) {
+  const token = process.env.MIX_RENDER_TOKEN;
+  if (!token || !workspace) throw new Error('renderer token or workspace missing');
+  const engine = renderer(executable, work);
+  const inside = (path) => {
+    if (typeof path !== 'string' || !isAbsolute(path)) return false;
+    const rel = relative(workspace, resolve(path));
+    return rel && !isAbsolute(rel) && rel !== '..' && !rel.startsWith('..\\') && !rel.startsWith('../');
+  };
+  let queue = Promise.resolve();
+  let waiting = 0;
+  let closing = false;
+  const server = http.createServer(async (req, res) => {
+    if (closing || req.method !== 'POST' || req.url !== '/render' || req.headers.authorization !== `Bearer ${token}`) {
+      res.writeHead(403).end();
+      return;
+    }
+    try {
+      let raw = '';
+      for await (const chunk of req) {
+        raw += chunk;
+        if (raw.length > 32768) throw new Error('request too large');
+      }
+      const { kind, source, output } = JSON.parse(raw);
+      if (!['dom', 'pdf'].includes(kind) || !inside(source) || !inside(output)) throw new Error('invalid renderer request');
+      if (waiting >= 4) {
+        res.writeHead(503).end('render queue is full');
+        return;
+      }
+      const start = Date.now();
+      waiting++;
+      const job = queue.then(async () => {
+        if (Date.now() - start > 30000) throw new Error('render queue timeout');
+        const queued_ms = Date.now() - start;
+        await engine.render(kind, source, output);
+        return { queued_ms, render_ms: Date.now() - start - queued_ms };
+      });
+      queue = job.catch(() => {});
+      try {
+        const timings = await job;
+        res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(timings));
+      } catch (error) {
+        if (!res.headersSent) res.writeHead(500);
+        res.end(error.message);
+      } finally {
+        waiting--;
+      }
+    } catch (error) {
+      res.writeHead(400).end('invalid renderer request');
+    }
+  });
+  server.listen(0, '127.0.0.1', () => process.stdout.write(`${server.address().port}\n`));
+  const close = async () => {
+    closing = true;
+    server.close();
+    await queue;
+    await engine.close();
+  };
+  process.stdin.resume();
+  process.stdin.once('end', () => close().catch(() => { process.exitCode = 1; }));
+}
+
+async function submit(port, kind, source, output) {
+  const body = JSON.stringify({ kind, source: resolve(source), output: resolve(output) });
+  await new Promise((ok, fail) => {
+    const req = http.request({ hostname: '127.0.0.1', port, path: '/render', method: 'POST',
+      timeout: 115000, headers: { Authorization: `Bearer ${process.env.MIX_RENDER_TOKEN}`,
+                                  'Content-Length': Buffer.byteLength(body) } }, res => {
+      let data = '';
+      res.setEncoding('utf8').on('data', chunk => { data += chunk; });
+      res.on('end', () => {
+        if (res.statusCode === 200) { process.stdout.write(data + '\n'); ok(); }
+        else fail(new Error(data || `local renderer HTTP ${res.statusCode}`));
+      });
+    });
+    req.on('timeout', () => req.destroy(new Error('local renderer timed out')));
+    req.on('error', fail);
+    req.end(body);
+  });
 }
 
 (async () => {
   const [executable, kind, source, output, work] = process.argv.slice(2);
-  if (!work || !['dom', 'pdf'].includes(kind)) throw new Error('expected browser, dom/pdf, source, output and work directory');
-  try {
-    await render(executable, kind, source, output, join(work, 'profile'));
-  } catch (error) {
-    // The local, CSP-restricted documents can still render when Windows fails
-    // to initialize Chromium's sandbox. Use a separate profile for that retry.
-    if (process.platform !== 'win32' || !error.sandboxRetry) throw error;
-    await render(executable, kind, source, output, join(work, 'profile-retry'), true);
+  if (kind === 'serve') {
+    await daemon(executable, source, output);
+    return;
   }
+  if (!work || !['dom', 'pdf'].includes(kind)) throw new Error('expected browser, dom/pdf, source, output and work directory');
+  if (process.env.MIX_RENDER_PORT && process.env.MIX_RENDER_TOKEN) {
+    await submit(Number(process.env.MIX_RENDER_PORT), kind, source, output);
+    return;
+  }
+  await mkdir(work, { recursive: true });
+  const engine = renderer(executable, work);
+  try { await engine.render(kind, source, output); }
+  finally { await engine.close(); }
 })().catch(error => {
   console.error(error.message);
   process.exitCode = 1;

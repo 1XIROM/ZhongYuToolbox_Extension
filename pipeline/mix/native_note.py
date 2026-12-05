@@ -1,6 +1,8 @@
 """Render checked HTML to local PDF and send it as a native image note."""
 import datetime as dt
+import contextlib
 import hashlib
+import json
 import os
 import re
 import shutil
@@ -34,7 +36,35 @@ def sha(blob):
     return hashlib.sha256(blob).hexdigest().encode("ascii")
 
 
-def render_pdf(chrome, html, pdf, profile):
+COMPACT_PRINT = """<style>
+@media print {
+  p, .analysis p, .answer-line { margin-block: 0 5px !important; }
+  h2 { margin-block: 0 5px !important; padding-bottom: 3px !important; }
+  h3 { margin-block: 9px 5px !important; }
+  ul, ol, blockquote, table, .figure { margin-block: 4px !important; }
+  th, td { padding-block: 3px !important; }
+  .katex-display { margin-block: .55em !important; }
+}
+</style>"""
+
+
+def pdf_contents(pdf):
+    import pymupdf
+
+    with pymupdf.open(str(pdf)) as doc:
+        texts, images = [], []
+        for page in doc:
+            texts.append(re.sub(r"\s+", "", page.get_text()))
+            images.extend(info["digest"] for info in page.get_image_info(hashes=True))
+        final = doc[-1]
+        blocks = [block for block in final.get_text("blocks")
+                  if block[6] == 0 and not re.fullmatch(r"\s*\d+\s*", block[4])]
+        extent = max((b[3] for b in blocks), default=0) - min((b[1] for b in blocks), default=0)
+        short_final = len(doc) > 1 and bool(blocks) and extent <= final.rect.height * .16 and not final.get_image_info()
+        return len(doc), "".join(texts), images, short_final
+
+
+def render_pdf(chrome, html, pdf, profile, *, environment=None):
     if not chrome:
         raise CloudError("Chrome or Edge is required for local PDF rendering")
     node = shutil.which("node")
@@ -54,17 +84,40 @@ def render_pdf(chrome, html, pdf, profile):
     with tempfile.TemporaryDirectory(prefix="pdf-pipe-", dir=pdf.parent, ignore_cleanup_errors=True) as folder:
         static = Path(folder) / "print.html"
         pending = Path(folder) / "answer.pdf"
-        static.write_text(text[:head.end()] + policy + text[head.end():], encoding="utf-8")
-        result = subprocess.run(
-            [node, str(renderer), chrome, "pdf", str(static), str(pending), folder],
-            capture_output=True, text=True, encoding="utf-8", errors="replace",
-            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0), timeout=120,
-        )
-        if result.returncode or not pending.is_file() or pending.stat().st_size < 500:
-            raise CloudError(f"Local PDF rendering failed ({result.stderr.strip()[-600:] or 'no PDF output'})")
-        with pending.open("rb") as stream:
-            if stream.read(5) != b"%PDF-":
-                raise CloudError("Local PDF rendering failed (invalid PDF signature)")
+        offline_html = text[:head.end()] + policy + text[head.end():]
+
+        def print_pdf(document, target):
+            static.write_text(document, encoding="utf-8")
+            result = subprocess.run(
+                [node, str(renderer), chrome, "pdf", str(static), str(target), folder],
+                capture_output=True, text=True, encoding="utf-8", errors="replace",
+                env={**os.environ, **(environment or {})},
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0), timeout=120,
+            )
+            if result.returncode or not target.is_file() or target.stat().st_size < 500:
+                raise CloudError(f"Local PDF rendering failed ({result.stderr.strip()[-600:] or 'no PDF output'})")
+            with target.open("rb") as stream:
+                if stream.read(5) != b"%PDF-":
+                    raise CloudError("Local PDF rendering failed (invalid PDF signature)")
+            if environment:
+                with contextlib.suppress(ValueError):
+                    task_log.write("pdf_timings", **json.loads(result.stdout))
+
+        print_pdf(offline_html, pending)
+        try:
+            pages, content, images, short_final = pdf_contents(pending)
+            if short_final:
+                compact = pending.with_name("compact.pdf")
+                # Insert after the original stylesheet so print rules also cover inline formatting.
+                end_head = re.search(r"</head\s*>", offline_html, re.I).start()
+                print_pdf(offline_html[:end_head] + COMPACT_PRINT + offline_html[end_head:], compact)
+                new_pages, new_content, new_images, _ = pdf_contents(compact)
+                accepted = new_pages < pages and new_content == content and new_images == images
+                task_log.write("pdf_compaction", before=pages, after=new_pages, accepted=accepted)
+                if accepted:
+                    pending = compact
+        except (CloudError, OSError, RuntimeError, ValueError, AttributeError, subprocess.SubprocessError) as exc:
+            task_log.write("pdf_compaction", diagnostic=type(exc).__name__, accepted=False)
         os.replace(pending, pdf)
 
 
@@ -130,13 +183,17 @@ def upload(client, pdf, fid, title, parent, created, checkpoint, template_dir=TE
     upload_pages(client, pdf_pages(pdf), fid, title, parent, created, checkpoint, template_dir)
 
 
-def upload_image(client, path, fid, title, parent, created, checkpoint):
+def image_pages(path):
     from PIL import Image
 
     with Image.open(path) as source:
         image = source.convert("RGB")
     image.thumbnail((2200, 2200), Image.Resampling.LANCZOS)
-    upload_pages(client, (image,), fid, title, parent, created, checkpoint)
+    yield image
+
+
+def upload_image(client, path, fid, title, parent, created, checkpoint):
+    upload_pages(client, image_pages(path), fid, title, parent, created, checkpoint)
 
 
 def upload_pages(client, pages, fid, title, parent, created, checkpoint, template_dir=TEMPLATE):

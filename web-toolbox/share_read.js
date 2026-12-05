@@ -527,7 +527,6 @@ window.TchShare = (function () {
         // GET 到 POST-only 端点返回 405 即说明旧端点仍在；只读探测，不改上传主流程。
         await add('OSS 授权（旧版 GeneratorTokenAsync）', base + '/api/services/app/ObjectStorage/GeneratorTokenAsync',
             { headers: { Authorization: 'Bearer ' + tok } });
-        await add('OSS 主机', 'https://ezy-nswgy.oss-cn-shenzhen.aliyuncs.com/');
 
         var fileUrl = firstUrlInList();
         if (fileUrl) await add('当前文件直链', fileUrl);

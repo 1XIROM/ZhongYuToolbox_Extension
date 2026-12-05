@@ -19,6 +19,7 @@ import sys
 import tempfile
 import time
 import urllib.request
+import contextlib
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Optional
@@ -28,12 +29,14 @@ from .lock import FileLock, LockTimeout
 CDN = "https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.9/"
 PKG_ASSETS = Path(__file__).resolve().parent / "assets" / "katex"
 
-_WIN = [
-    r"C:/Program Files/Google/Chrome/Application/chrome.exe",
-    r"C:/Program Files (x86)/Google/Chrome/Application/chrome.exe",
-    r"C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe",
-    r"C:/Program Files/Microsoft/Edge/Application/msedge.exe",
-]
+def _windows_browsers():
+    for key in ("ProgramW6432", "ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA"):
+        root = os.environ.get(key)
+        if root:
+            yield str(Path(root) / "Google" / "Chrome" / "Application" / "chrome.exe")
+            yield str(Path(root) / "Microsoft" / "Edge" / "Application" / "msedge.exe")
+
+
 _MAC = [
     "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
     "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
@@ -92,7 +95,7 @@ def find_chrome(explicit: Optional[str] = None) -> Optional[str]:
     for cand in (explicit, *(os.environ.get(k) for k in ENV_CHROME)):
         if cand and Path(cand).exists():
             return str(cand)
-    candidates = _WIN if sys.platform == "win32" else (_MAC if sys.platform == "darwin" else _LINUX)
+    candidates = _windows_browsers() if sys.platform == "win32" else (_MAC if sys.platform == "darwin" else _LINUX)
     for p in candidates:
         if os.path.exists(p):
             return p
@@ -279,7 +282,14 @@ def prerender(body_html: str, page_css: str = "", *, chrome: Optional[str] = Non
     if measure:
         scripts += script(_MEASURE_JS)
 
-    with _chrome_slot(work) as suffix:
+    # The private mixed renderer serializes its own queue. Give its callers independent files.
+    shared_renderer = bool(pipe and os.environ.get("MIX_RENDER_PORT") and os.environ.get("MIX_RENDER_TOKEN"))
+    with contextlib.ExitStack() as resources:
+        if shared_renderer:
+            work = Path(resources.enter_context(tempfile.TemporaryDirectory(prefix="shared-dom-", dir=work)))
+            suffix = ""
+        else:
+            suffix = resources.enter_context(_chrome_slot(work))
         profile = work / ("chrome-profile" + suffix)
         tmp = work / f"_prerender{suffix}.html"
         tmp.write_text(
@@ -291,7 +301,7 @@ def prerender(body_html: str, page_css: str = "", *, chrome: Optional[str] = Non
         if pipe:
             node = shutil.which("node")
             if not node:
-                raise RuntimeError("???????? Node.js")
+                raise RuntimeError("公式预渲染需要 Node.js")
             with tempfile.TemporaryDirectory(prefix="dom-pipe-", dir=work, ignore_cleanup_errors=True) as folder:
                 output = Path(folder) / "dom.html"
                 result = subprocess.run(

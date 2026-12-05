@@ -1,5 +1,6 @@
 @echo off
 setlocal EnableExtensions
+set "MIX_ENTRYPOINT=%~f0"
 chcp 65001 >nul
 rem A double-click launches without arguments. Keep explicit CLI invocations scriptable.
 if not "%~1"=="" goto :launcher_ready
@@ -12,64 +13,77 @@ set "MIX_ELEVATE_DIRECTORY=%~dp0"
   "catch { [Console]::Error.WriteLine($_.Exception.Message); exit 1 }"
 if "%errorlevel%"=="10" goto :launcher_ready
 if "%errorlevel%"=="0" exit /b 0
-echo [ERROR] Windows administrator approval was declined or the launcher could not be started.
-pause
+echo [错误] 未获得 Windows 管理员权限，或启动失败。
+call :pause_cn
 exit /b 2
 :launcher_ready
 set "MIX_ELEVATE_BATCH="
 set "MIX_ELEVATE_DIRECTORY="
 set "PYTHONIOENCODING=utf-8"
-title Cloud note answer - WorkBuddy + DeepSeek + Codex
+title 云笔记答题混合版
 set "MIX_DIR=%~dp0pipeline\mix\"
-set "LEGACY_WB_BAT=%~dp0答题-WorkBuddy-笔记唤醒.bat"
-set "ZY_WB_PIPELINE_DIR=%~dp0pipeline"
-cd /d "%MIX_DIR%" || exit /b 2
-if /i "%~1"=="--workbuddy-dry" goto :workbuddy_dry
+cd /d "%MIX_DIR%" || (
+  echo [错误] 无法进入混合版目录："%MIX_DIR%"
+  exit /b 2
+)
 if /i "%~1"=="--help" goto :help
 if /i "%~1"=="/help" goto :help
 set "ACTION="
-set "START_LEGACY_WB="
+set "ROUTE=mix"
 if not "%~1"=="" goto :run
 :menu
-if not exist "%MIX_DIR%state\account.dpapi" echo First run: select 5 to configure your cloud account and model routes.
+set "ROUTE=mix"
+if not exist "%MIX_DIR%state\account.dpapi" echo 首次使用请选择 5，配置云笔记账号和答题线路。
 echo.
-echo WorkBuddy uses the original note-wake launcher.
-echo Codex and DeepSeek match exact cloud root-folder names (case-insensitive):
-echo   DeepSeek Harness -^> DeepSeek Harness or compatible API
+echo WorkBuddy 请使用仓库根目录的 答题-WorkBuddy.bat。
+echo Codex 与 DeepSeek 按云笔记根目录下的文件夹名称匹配，忽略大小写。
+echo   DeepSeek Harness -^> DeepSeek Harness 或兼容 API
 echo   Codex            -^> Codex CLI
-echo 1. Read-only check: local tools and cloud note count
-echo 2. Prepare local answers
-echo 3. Prepare answers and upload checked results
-echo 4. Upload already-rendered local results only
-echo 5. First-time setup / change account and model routes
-echo 6. Watch and prepare/upload every 10 seconds
+echo 1. 只读自检并统计云笔记
+echo 2. 生成本地答案
+echo 3. 生成答案并回传通过校验的结果
+echo 4. 仅回传已渲染的本地结果
+echo 5. 首次配置或更改账号和答题线路
+echo 6. 按已配置的线路每 10 秒扫描、答题并回传
 echo.
-echo 7. Watch with WorkBuddy, DeepSeek FA, Codex image generation and screenshots
-echo 8. Prepare local answers once with DeepSeek FA enabled
-echo 9. Start the original WorkBuddy note-wake launcher
+echo 7. 自定义监测功能
+echo 8. 单次生成本地答案，允许带 [FA] 的 DeepSeek 笔记使用完全访问
 echo.
-echo I. Watch Codex and DeepSeek with Codex image debug enabled
-echo S. Watch Codex and DeepSeek and upload primary-screen captures from the screenshot folder
-choice /c 123456789IS /n /m "Select [1-9/I/S]: "
+echo D. 每 10 秒扫描、答题并回传，仅运行 DeepSeek Harness 和 Codex
+echo I. 持续监测并启用 Codex 生图
+echo S. 持续监测并启用主屏截屏回传
+echo L. 查看近期失败和任务日志
+echo R. 按本地任务号恢复
+choice /c 12345678ISLRD /n /m "请选择 [1-8/D/I/S/L/R]："
 if errorlevel 255 exit /b 2
 if not errorlevel 1 exit /b 130
+if errorlevel 13 (
+  set "ROUTE=dual"
+  set "ACTION=--run --upload --watch 10 --ds-engine harness"
+  goto :run
+)
+if errorlevel 12 (
+  set "ACTION=--recover --upload"
+  goto :run
+)
 if errorlevel 11 (
-  set "ACTION=--run --upload --watch 10 --screenshot"
+  set "ACTION=--recent-failures"
   goto :run
 )
 if errorlevel 10 (
+  set "ACTION=--run --upload --watch 10 --screenshot"
+  goto :run
+)
+if errorlevel 9 (
   set "ACTION=--run --upload --watch 10 --codex-image-debug"
   goto :run
 )
-if errorlevel 9 goto :workbuddy
 if errorlevel 8 (
   set "ACTION=--run --ds-full-access"
   goto :run
 )
 if errorlevel 7 (
-  set "START_LEGACY_WB=1"
-  set "ACTION=--run --upload --watch 10 --ds-full-access --codex-image-debug --screenshot"
-  goto :run
+  goto :watch_options
 )
 if errorlevel 6 (
   set "ACTION=--run --upload --watch 10"
@@ -92,47 +106,51 @@ if errorlevel 2 (
   goto :run
 )
 set "ACTION=--check"
+goto :run
+:watch_options
+set "ACTION=--run --upload --watch 10"
+choice /n /m "允许带 [FA] 的 DeepSeek 笔记使用完全访问？[Y/N] "
+if errorlevel 255 exit /b 2
+if not errorlevel 1 exit /b 130
+if not errorlevel 2 set "ACTION=%ACTION% --ds-full-access"
+choice /n /m "启用 Codex 生图？[Y/N] "
+if errorlevel 255 exit /b 2
+if not errorlevel 1 exit /b 130
+if not errorlevel 2 set "ACTION=%ACTION% --codex-image-debug"
+choice /n /m "启用截屏笔记？[Y/N] "
+if errorlevel 255 exit /b 2
+if not errorlevel 1 exit /b 130
+if not errorlevel 2 set "ACTION=%ACTION% --screenshot"
 :run
 call "%MIX_DIR%bootstrap.bat"
 if errorlevel 1 goto :bootstrap_failed
-if defined START_LEGACY_WB (
-  call :legacy_workbuddy
-  if errorlevel 1 echo [WARN] Original WorkBuddy launcher did not complete. Continuing with Codex and DeepSeek.
-)
-"%PYEXE%" %PYARGS% -B "%MIX_DIR%pipeline.py" --route mix %ACTION% %*
+"%PYEXE%" %PYARGS% -B "%MIX_DIR%pipeline.py" --route %ROUTE% %ACTION% %*
 set "RC=%ERRORLEVEL%"
 echo.
-echo Exit code: %RC%
+echo 退出码：%RC%
 if /i "%ACTION%"=="--setup" goto :menu
-if "%~1"=="" pause
+if /i "%ACTION%"=="--recover --upload" goto :menu
+if "%~1"=="" call :pause_cn
 exit /b %RC%
-:workbuddy
-call :legacy_workbuddy
-exit /b %ERRORLEVEL%
-:workbuddy_dry
-call :legacy_workbuddy /dry
-exit /b %ERRORLEVEL%
-:legacy_workbuddy
-if not exist "%LEGACY_WB_BAT%" (
-  echo [ERROR] Original WorkBuddy launcher missing: "%LEGACY_WB_BAT%"
-  exit /b 2
-)
-call "%LEGACY_WB_BAT%" %1
-exit /b %ERRORLEVEL%
 :bootstrap_failed
-if "%~1"=="" pause
+if "%~1"=="" call :pause_cn
 exit /b 2
 :help
 call "%MIX_DIR%bootstrap.bat" help
 if errorlevel 1 exit /b 2
 "%PYEXE%" %PYARGS% -B "%MIX_DIR%pipeline.py" --route mix --help
 echo.
-echo Codex custom model: --codex-profile PROFILE --codex-model MODEL
-echo Codex OSS model: --codex-oss --codex-model MODEL
-echo DeepSeek compatible API: set MIX_DS_API_KEY, MIX_DS_API_BASE, MIX_DS_MODEL,
-echo   then pass --ds-engine api. DeepSeek Harness uses --ds-profile PROFILE,
-echo   or --ds-provider PROVIDER --ds-model MODEL for a configured custom model.
-echo FA: --ds-full-access enables full access only for DeepSeek Harness titles containing fa.
-echo Run with --workbuddy-dry to preview the original WorkBuddy launcher.
-echo Add --upload only when you intend to write results to the cloud.
+echo Codex 自定义模型：--codex-profile PROFILE --codex-model MODEL
+echo Codex 本地开源模型：--codex-oss --codex-model MODEL
+echo DeepSeek 兼容 API：设置 MIX_DS_API_KEY、MIX_DS_API_BASE 和 MIX_DS_MODEL，
+echo   然后传入 --ds-engine api。DeepSeek Harness 可用 --ds-profile PROFILE，
+echo   或用 --ds-provider PROVIDER --ds-model MODEL 选择已配置的模型。
+echo 双线路监测：--route dual --run --upload --watch 10 --ds-engine harness
+echo 完全访问：--ds-full-access 仅对标题带 [FA] 的 DeepSeek Harness 笔记生效。
+echo WorkBuddy 独立入口：答题-WorkBuddy.bat
+echo 添加 --upload 即允许向云端回传结果。
+exit /b 0
+:pause_cn
+echo 按任意键继续…
+pause >nul
 exit /b 0

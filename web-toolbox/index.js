@@ -64,10 +64,8 @@
     // 学校域名 http://sxz.school.zykj.org/navPage.html 仍 200，但它的 Referer 不在
     // CDN 白名单里（column_v2 资源实测 403 denied by Referer ACL）。
     // CDN 实测允许：不带 Referer、*.example.com 家族。
-    // 真实 SPA 壳在 https://nswgy.zyai.cc/ —— 实测 200，且没有 X-Frame-Options / CSP frame-ancestors，
-    // 可以直接被 iframe 嵌入（自绘一份本地壳反而会丢路由和登录态）。
     // 默认嵌「资源中心 → 云笔记（个人资源）」，这一页里能直接看到老师共享过来的文件夹。
-    // 想换路由：控制台 localStorage.setItem("navPageFull", "https://nswgy.zyai.cc/#/index/resourceCenter/onlineColumns")
+    // navPageFull 可指定当前学校的完整 SPA 地址。
     // 想回退到本地壳：localStorage.setItem("navPageFull", "") ，再配 navPageBase。
     // 重要事实（从已安装客户端 v0.0.8 的 app.asar 里读出来的）：
     // 官方客户端的「在线专栏」并没有用新版 SPA 的 #/index/onlineColumns（那条对学生 404），
@@ -87,6 +85,13 @@
         } catch (e) { return ''; }
     };
     window.navWebFromApi = navWebFromApi;
+    window.navSchoolCode = () => {
+        for (const key of ["colSchool", "schoolCode"]) {
+            const code = String(localStorage.getItem(key) || "").trim().toLowerCase();
+            if (/^[a-z0-9][a-z0-9-]{0,62}$/.test(code)) return code;
+        }
+        return "";
+    };
     window.NAV_HOST = localStorage.getItem("navPageHost")
         || localStorage.getItem("navApiHost")
         || window.API_BASE_BASE_URL;
@@ -109,8 +114,11 @@
             return u.toString();
         } catch (e) { return ''; }
     };
+    const schoolCode = window.navSchoolCode();
+    const navOrigin = navWebFromApi(window.NAV_HOST)
+        || (schoolCode ? `https://${schoolCode}.zyai.cc` : "");
     window.NAV_PAGE_BASE = normNavPage(localStorage.getItem("navPageBase"))
-        || ((navWebFromApi(window.NAV_HOST) || "https://nswgy.zyai.cc") + "/navPage.html");
+        || (navOrigin ? navOrigin + "/navPage.html" : "");
     window.NAV_PAGE_FULL = String(window.NAV_PAGE_FULL || '').trim();
     if (window.NAV_PAGE_FULL && /navPage\.html/i.test(window.NAV_PAGE_FULL)) window.NAV_PAGE_FULL = "";
     // 统一出口：优先用真实 SPA（NAV_PAGE_FULL），否则走 navPage + 反推的 apiHost
@@ -125,6 +133,7 @@
         // 现在 hash 也生效，默认仍是专栏列表。
         // 注意 token 优先级：navPage 认的是「专栏登录」签发的 navToken（老 host 体系），
         // 用 app 自己登录的 token 会被判定无效并弹回登录页，所以 navToken 优先。
+        if (!window.NAV_PAGE_BASE) return "about:blank";
         return `${window.NAV_PAGE_BASE}?apiHost=${encodeURIComponent(window.NAV_HOST)}&apiToken=`
             + (localStorage.getItem("navToken") || localStorage.getItem("token"))
             + "#" + (hash || "/list?messageType=pager");
@@ -2368,7 +2377,7 @@ window.navSpaBase = () => {
     if (window.NAV_PAGE_BASE) {
         try { return new URL(window.NAV_PAGE_BASE).origin; } catch (e) { /* 继续往下 */ }
     }
-    const web = window.navWebFromApi(window.NAV_HOST) || "https://nswgy.zyai.cc";
+    const web = window.navWebFromApi(window.NAV_HOST);
     try { return new URL(web).origin; } catch (e) { return web; }
 };
 
@@ -2389,7 +2398,12 @@ window.zxzl_open = (hash, newTab) => {
         alert("请先到「在线专栏」页用学号密码点一次「专栏登录」，再回来打开这个入口。");
         return;
     }
-    const spaUrl = window.navSpaBase() + "/#" + hash;
+    const spaBase = window.navSpaBase();
+    if (!spaBase) {
+        alert("请先填写学校代码登录，或设置该校的专栏页面地址。");
+        return;
+    }
+    const spaUrl = spaBase + "/#" + hash;
     const tabLink = document.querySelector('a.nav-link[href="#ZXZL"]');
 
     // 显式指定了 navPage 地址时，用户可能就想用 navPage 自己（保留原行为）
@@ -2452,18 +2466,13 @@ window.zxzl_open = (hash, newTab) => {
 
 /**
  * 「云笔记·新窗口」用的登录页地址：https://<学校代码>.example.com/#/login
- * 学校代码优先取「专栏登录」时记下的 colSchool，其次由 NAV_HOST 反推（<api-host> → example-school）。
+ * 学校代码取自本机登录配置，也可使用当前登录的 API 地址推导学校站点。
  * 注意：这里只拼地址，不做 cookie 预热、不拼云笔记路由。
  */
 window.navLoginPage = () => {
-    let school = String(localStorage.getItem("colSchool") || "").trim().toLowerCase();
-    if (!school) {
-        try {
-            school = new URL(window.NAV_HOST).hostname.split(".")[0].replace(/-api$/, "");
-        } catch (e) { school = ""; }
-    }
-    if (!school) school = "nswgy";
-    return "https://" + school + ".zyai.cc/#/login";
+    const school = window.navSchoolCode();
+    const origin = school ? `https://${school}.zyai.cc` : window.navWebFromApi(window.NAV_HOST);
+    return origin ? origin + "/#/login" : "";
 };
 
 /**
@@ -2473,6 +2482,10 @@ window.navLoginPage = () => {
 window.zxzl_openLoginPage = (ev, msgId) => {
     if (ev && typeof ev.preventDefault === "function") ev.preventDefault();
     const url = window.navLoginPage();
+    if (!url) {
+        alert("请先填写学校代码登录。");
+        return false;
+    }
     const win = window.open(url, "_blank", "noopener");
     if (!win) {
         alert("浏览器拦下了新标签页，请允许弹出窗口后重试。\n地址：" + url);
@@ -2491,7 +2504,7 @@ window.zxzl_openLoginPage = (ev, msgId) => {
     const url = window.navLoginPage();
     ["zxzl_login", "dir_cloudnote"].forEach((id) => {
         const a = document.getElementById(id);
-        if (a) { a.href = url; a.target = "_blank"; a.rel = "noopener"; }
+        if (a && url) { a.href = url; a.target = "_blank"; a.rel = "noopener"; }
     });
 })();
 

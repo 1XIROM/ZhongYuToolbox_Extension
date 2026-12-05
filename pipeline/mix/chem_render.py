@@ -53,15 +53,24 @@ def smiles(value):
 
 
 def molecule(value):
-    fields(value, ("smiles",), ("label",))
-    return smiles(value["smiles"]), text(value.get("label", ""), limit=60)
+    fields(value, ("smiles",), ("label", "chain"))
+    chain = value.get("chain")
+    if "chain" in value and (not isinstance(chain, list) or not 2 <= len(chain) <= 16
+            or any(type(index) is not int or not 1 <= index <= 160 for index in chain)
+            or len(set(chain)) != len(chain)):
+        raise ValueError("chain 需要 2 至 16 个互不重复的 SMILES 原子序号（从 1 开始）")
+    return (smiles(value["smiles"]), chain), text(value.get("label", ""), limit=60)
 
 
 def validated(value):
     if not isinstance(value, dict):
         raise ValueError("chem 块必须是一个 JSON 对象")
     kind = value.get("kind")
-    if kind in ("molecule", "polymer"):
+    if kind == "molecule":
+        fields(value, ("kind", "smiles"), ("label", "chain"))
+        structure, label = molecule({key: item for key, item in value.items() if key != "kind"})
+        return kind, structure, label
+    if kind == "polymer":
         fields(value, ("kind", "smiles"), ("label",))
         return kind, smiles(value["smiles"]), text(value.get("label", ""), limit=60)
     if kind == "grid":
@@ -241,30 +250,111 @@ def verify_html(path, expected):
         raise ChemError(f"HTML 中缺少 {missing} 幅应内嵌的化学结构图")
 
 
-def isopropanol(draw):
-    """Print condensed formula with the vertical bond aligned to O and C."""
+def condensed_chain(mol, selected):
+    """Build a horizontal chain for neutral, saturated, acyclic molecules."""
+    from rdkit import Chem
+
+    atoms = list(mol.GetAtoms())
+    if (len(Chem.GetMolFrags(mol)) != 1 or mol.GetRingInfo().NumRings()
+            or any(atom.GetFormalCharge() or atom.GetIsotope() or atom.GetNumRadicalElectrons()
+                   or atom.GetChiralTag() != Chem.ChiralType.CHI_UNSPECIFIED for atom in atoms)
+            or any(bond.GetBondType() != Chem.BondType.SINGLE for bond in mol.GetBonds())):
+        return None
+
+    def neighbors(index):
+        return [atom.GetIdx() for atom in atoms[index].GetNeighbors()]
+
+    def carbon_paths(index, path):
+        yield path
+        for next_index in neighbors(index):
+            if next_index not in path and atoms[next_index].GetSymbol() == "C":
+                yield from carbon_paths(next_index, (*path, next_index))
+
+    if selected is None:
+        candidates = (path for atom in atoms if atom.GetSymbol() == "C"
+                      for path in carbon_paths(atom.GetIdx(), (atom.GetIdx(),)))
+        chain = max(candidates, key=len, default=())
+        # Orient the longest chain to give the first substituent the lower position.
+        positions = tuple(i for i, index in enumerate(chain) if set(neighbors(index)) - set(chain))
+        reversed_positions = tuple(len(chain) - i - 1 for i in reversed(positions))
+        if reversed_positions < positions:
+            chain = chain[::-1]
+    else:
+        chain = tuple(index - 1 for index in selected)
+        if (any(index >= len(atoms) or atoms[index].GetSymbol() != "C" for index in chain)
+                or any(second not in neighbors(first) for first, second in zip(chain, chain[1:]))):
+            raise ValueError("chain 必须是实际相连的主链碳，原子序号按 SMILES 的读取顺序填写")
+    if not 2 <= len(chain) <= 16:
+        return None
+
+    def hydrogen_label(index):
+        count = atoms[index].GetTotalNumHs()
+        return "H" + (str(count) if count > 1 else "") if count else ""
+
+    def branch_label(index, previous):
+        symbol = atoms[index].GetSymbol()
+        remaining = [value for value in neighbors(index) if value != previous]
+        suffix = hydrogen_label(index)
+        if not remaining and symbol in {"O", "N", "F", "Cl", "Br", "I", "C"}:
+            return symbol, suffix
+        if len(remaining) == 1 and symbol == "C" and atoms[remaining[0]].GetSymbol() == "C":
+            child = branch_label(remaining[0], index)
+            if child:
+                return symbol, suffix + "".join(child)
+        return None
+
+    columns = []
+    has_branch = False
+    for index in chain:
+        branches = [branch_label(neighbor, index) for neighbor in neighbors(index) if neighbor not in chain]
+        if len(branches) > 2 or any(branch is None for branch in branches):
+            return None
+        has_branch |= bool(branches)
+        columns.append((hydrogen_label(index), branches))
+    return columns if has_branch or selected is not None else None
+
+
+def draw_condensed_chain(draw, columns):
     Image, ImageDraw, _ = draw._pil()
     size = 46
-    carbon = draw.text_image("C", size)
-    hydrogen = draw.text_image("H", size)
-    oxygen = draw.text_image("O", size)
-    methyl = draw.text_image("CH3", size)
-    x, top, bottom = 210, 15, 102
-    canvas = Image.new("RGBA", (430, 152))
+
+    def glyphs(symbol, suffix):
+        return draw.text_image(symbol, size), draw.text_image(suffix, size) if suffix else None
+
+    def span(pair):
+        first, rest = pair
+        return first.width // 2 + (rest.width + 3 if rest else 0)
+
+    entries = []
+    x = 8
+    for hydrogens, branches in columns:
+        main = glyphs("C", hydrogens)
+        side = [glyphs(*branch) for branch in branches]
+        pairs = [main, *side]
+        x += max(pair[0].width // 2 + 1 for pair in pairs)
+        entries.append((x, main, side))
+        x += max(map(span, pairs)) + 48
+    canvas = Image.new("RGBA", (x, 265))
     pen = ImageDraw.Draw(canvas)
-    black = (0, 0, 0, 255)
-    axis = bottom + carbon.height // 2
-    c_left = x - carbon.width // 2
-    c_right = c_left + carbon.width + 4 + hydrogen.width
-    pen.line((x, top + oxygen.height - 1, x, bottom + 1), fill=black, width=4)
-    pen.line((methyl.width + 14, axis, c_left - 7, axis), fill=black, width=4)
-    pen.line((c_right + 6, axis, c_right + 50, axis), fill=black, width=4)
-    for glyph, origin in ((carbon, (c_left, bottom)),
-                          (hydrogen, (c_left + carbon.width + 4, bottom)),
-                          (oxygen, (x - oxygen.width // 2, top)),
-                          (hydrogen, (x - oxygen.width // 2 + oxygen.width + 4, top)),
-                          (methyl, (8, bottom)), (methyl, (c_right + 58, bottom))):
-        canvas.alpha_composite(glyph, origin)
+    ink = (0, 0, 0, 255)
+
+    def place(pair, center, axis):
+        first, rest = pair
+        left = center - first.width // 2
+        canvas.alpha_composite(first, (left, axis - first.height // 2))
+        if rest:
+            canvas.alpha_composite(rest, (left + first.width + 3, axis - first.height // 2 + first.height - rest.height))
+
+    for i, (center, main, side) in enumerate(entries):
+        if i:
+            previous, previous_main, _ = entries[i - 1]
+            pen.line((previous + span(previous_main) + 4, 130, center - main[0].width // 2 - 4, 130), fill=ink, width=4)
+        for branch, axis in zip(side, (42, 218)):
+            main_edge = 130 + (1 if axis > 130 else -1) * (main[0].height // 2 + 2)
+            branch_edge = axis + (1 if axis < 130 else -1) * (branch[0].height // 2 + 2)
+            pen.line((center, main_edge, center, branch_edge), fill=ink, width=4)
+            place(branch, center, axis)
+        place(main, center, 130)
     return canvas.crop(canvas.getbbox())
 
 
@@ -273,14 +363,18 @@ def draw_figure(value, destination):
     import chem_draw as draw
     from rdkit import Chem
 
-    def school_molecule(value):
+    def school_molecule(structure):
+        value, selected = structure
         mol = Chem.MolFromSmiles(value)
         if mol is None:
             raise ValueError(f"SMILES 解析失败：{value}")
         if mol.GetNumAtoms() > 160:
             raise ValueError("单个分子最多支持 160 个显式原子")
-        if Chem.MolToSmiles(mol) == "CC(C)O":
-            return isopropanol(draw)
+        columns = condensed_chain(mol, selected)
+        if columns:
+            return draw_condensed_chain(draw, columns)
+        if selected is not None:
+            raise ValueError("chain 横排只支持无立体标注、饱和无环且支链简单的结构。请移除 chain 以绘制标准结构图")
         return draw.render_mol(value)
 
     kind, items, label = validated(value)

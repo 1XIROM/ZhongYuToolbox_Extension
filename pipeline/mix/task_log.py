@@ -2,11 +2,13 @@
 import contextlib
 import contextvars
 import datetime as dt
+import hashlib
 import json
 import re
 import time
 
 active = contextvars.ContextVar("cloud_task_log", default=None)
+run_id = None
 
 
 def identifier(value):
@@ -24,7 +26,7 @@ def write(stage, **fields):
         return
     path, task = current
     path.parent.mkdir(parents=True, exist_ok=True)
-    data = {"time": dt.datetime.now(dt.UTC).isoformat(), "task": task, "stage": stage, **fields}
+    data = {"time": dt.datetime.now(dt.timezone.utc).isoformat(), "task": task, "run": run_id, "stage": stage, **fields}
     with path.open("a", encoding="utf-8") as file:
         file.write(json.dumps(data, ensure_ascii=False) + "\n")
 
@@ -45,6 +47,7 @@ def step(stage, **fields):
         yield fields
         return
     start = time.monotonic()
+    write(stage, event="start", **fields)
     try:
         yield fields
     except Exception as exc:
@@ -57,3 +60,39 @@ def step(stage, **fields):
         raise
     else:
         write(stage, ok=True, elapsed_ms=round((time.monotonic() - start) * 1000), **fields)
+
+
+def build_id(root):
+    files = (root / "pipeline.py", root / "task_log.py", root / "chromium_render.cjs")
+    return hashlib.sha256(b"".join(p.read_bytes() for p in files if p.is_file())).hexdigest()[:12]
+
+
+def recent_failures(root, limit=15):
+    entries = []
+    if root.is_dir():
+        files = sorted(root.glob("*/*.jsonl"), key=lambda p: p.stat().st_mtime, reverse=True)
+        for path in files[:100]:
+            pending = {}
+            failed = []
+            for line in path.read_text(encoding="utf-8").splitlines():
+                try:
+                    row = json.loads(line)
+                except ValueError:
+                    continue
+                stage = row.get("stage")
+                if row.get("event") == "start":
+                    pending[stage] = row
+                elif "ok" in row:
+                    pending.pop(stage, None)
+                    if row["ok"] is False:
+                        failed.append(row)
+            entries.extend((row, path) for row in [*failed[-limit:], *pending.values()])
+    if not entries:
+        print("近期任务日志中没有失败或未结束的阶段。")
+    for row, path in sorted(entries, key=lambda item: item[0].get("time", ""), reverse=True)[:limit]:
+        status = row.get("diagnostic") or row.get("waiting") or row.get("error")
+        if row.get("event") == "start":
+            status = "缺少结束记录，可能仍在运行"
+        details = " ".join(f"{key}={row[key]}" for key in ("status", "exit", "retry_at") if row.get(key) is not None)
+        print(f"{row.get('time')} {path.parent.name}/{row.get('task')} {row.get('stage')} {status or '失败'} {details}")
+        print(f"  {path}")

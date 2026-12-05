@@ -145,7 +145,7 @@ def grab_window(hwnd):
         return None, (wl, wt_, wr, wb)
     mdc = g32.CreateCompatibleDC(hdc)
     bmp = g32.CreateCompatibleBitmap(hdc, w, h)
-    g32.SelectObject(mdc, bmp)
+    previous_bitmap = g32.SelectObject(mdc, bmp)
     ok = u.PrintWindow(hwnd, mdc, 2)          # 2 = PW_RENDERFULLCONTENT
     bmi = _BITMAPINFO()
     bmi.bmiHeader.biSize = ctypes.sizeof(_BITMAPINFOHEADER)
@@ -154,6 +154,7 @@ def grab_window(hwnd):
     bmi.bmiHeader.biPlanes = 1
     bmi.bmiHeader.biBitCount = 32
     buf = ctypes.create_string_buffer(w * h * 4)
+    g32.SelectObject(mdc, previous_bitmap)
     lines = g32.GetDIBits(mdc, bmp, 0, h, buf, ctypes.byref(bmi), 0)
     g32.DeleteObject(bmp)
     g32.DeleteDC(mdc)
@@ -186,8 +187,28 @@ def set_dpi_aware():
             return "none"
 
 
+def set_thread_dpi_aware():
+    """Keep window rectangles, screen captures, and mouse coordinates in physical pixels."""
+    setter = getattr(u, "SetThreadDpiAwarenessContext", None)
+    if setter is not None:
+        setter.argtypes = [ctypes.c_void_p]
+        setter.restype = ctypes.c_void_p
+        if setter(ctypes.c_void_p(-4)) or setter(ctypes.c_void_p(-3)):
+            return
+    set_dpi_aware()
+
+
+def owns_screen_point(hwnd, x, y):
+    u.WindowFromPoint.argtypes = [wt.POINT]
+    u.WindowFromPoint.restype = wt.HWND
+    u.GetAncestor.argtypes = [wt.HWND, ctypes.c_uint]
+    u.GetAncestor.restype = wt.HWND
+    hit = u.WindowFromPoint(wt.POINT(x, y))
+    return bool(hit and (hit == hwnd or u.GetAncestor(hit, 2) == hwnd))
+
+
 # ---------- 找窗口 ----------
-def find_window(title_part="WorkBuddy"):
+def find_window(title_part="WorkBuddy", *, exact=False, owner=None):
     found = []
 
     @ctypes.WINFUNCTYPE(ctypes.c_bool, wt.HWND, wt.LPARAM)
@@ -198,7 +219,8 @@ def find_window(title_part="WorkBuddy"):
         if n:
             buf = ctypes.create_unicode_buffer(n + 1)
             u.GetWindowTextW(h, buf, n + 1)
-            if title_part in buf.value:
+            matches = buf.value == title_part if exact else title_part in buf.value
+            if matches and (owner is None or owner(h)):
                 r = wt.RECT()
                 u.GetWindowRect(h, ctypes.byref(r))
                 w, hh = r.right - r.left, r.bottom - r.top
@@ -212,7 +234,7 @@ def find_window(title_part="WorkBuddy"):
         return True
 
     u.EnumWindows(cb, 0)
-    if not found:
+    if not found or (exact and len(found) != 1):
         return None
     # 优先非最小化的（最小化的要还原后才能用），其次按面积从大到小
     found.sort(key=lambda x: (not x[3], x[4]), reverse=True)
@@ -518,17 +540,20 @@ def _describe_failure(hwnd):
         _LAST_REASON = f"诊断异常 {type(e).__name__}: {e}"
 
 
-def find_input_box(hwnd, tries=3):
+def find_input_box(hwnd, tries=3, *, ai_layout=False):
     """定位输入框，并保证结果落在「此刻」的窗口矩形内。
 
     窗口还原后应用可能自己再调一次大小（实测从 2100x1350 变回 1400x900），
     算出来的坐标就失效了，点下去会落到别处。所以每算完一次都要拿当前
     rect 复核，落不进去就重算。
     """
+    global _LAST_REASON
     for i in range(tries):
-        box = _find_input_box_once(hwnd)
+        _LAST_REASON = ""
+        box = _find_input_box_once(hwnd, ai_layout=ai_layout)
         if not box:
-            _describe_failure(hwnd)
+            if not _LAST_REASON:
+                _describe_failure(hwnd)
             return None
         r = wt.RECT()
         u.GetWindowRect(hwnd, ctypes.byref(r))
@@ -541,7 +566,7 @@ def find_input_box(hwnd, tries=3):
     return None
 
 
-def _find_input_box_once(hwnd):
+def _find_input_box_once(hwnd, *, ai_layout=False):
     """按窗口比例取候选区，用"最长同色连续段"定位输入框。返回 (left, top, right, bottom) 物理坐标，或 None。
 
     为什么不用"该行出现最多的颜色当背景"：深色主题下输入框与侧边栏同色，
@@ -549,28 +574,42 @@ def _find_input_box_once(hwnd):
     """
     from PIL import ImageGrab
 
+    global _LAST_REASON
     img, rect = grab_window(hwnd)
-    if img is None:
-        # PrintWindow 不可用（全黑 / 拒绝绘制）时退回截屏幕。这时窗口必须
-        # 真的在屏幕上看得到，否则同样拿不到东西。
-        r2 = wt.RECT()
-        u.GetWindowRect(hwnd, ctypes.byref(r2))
-        if r2.right - r2.left < 200 or r2.bottom - r2.top < 200:
-            return None
-        try:
-            img = ImageGrab.grab(bbox=(r2.left, r2.top, r2.right, r2.bottom),
-                                 all_screens=True)
-        except TypeError:                   # 老版本 Pillow 不认 all_screens
-            img = ImageGrab.grab(bbox=(r2.left, r2.top, r2.right, r2.bottom))
-        rect = (r2.left, r2.top, r2.right, r2.bottom)
+    if img is not None:
+        box = input_box_from_image(img, rect, ai_layout=ai_layout)
+        if box or not ai_layout:
+            return box
+    if ai_layout and (u.GetForegroundWindow() != hwnd or u.IsIconic(hwnd)):
+        _LAST_REASON = "WorkBuddy AI is not in front for the screen capture fallback"
+        return None
+    left, top, right, bottom = rect
+    if right - left < 200 or bottom - top < 200:
+        return None
+    try:
+        screen = ImageGrab.grab(bbox=rect, all_screens=True)
+    except OSError as exc:
+        if not ai_layout:
+            raise
+        _LAST_REASON = f"Desktop capture failed: {type(exc).__name__}"
+        return None
+    if ai_layout and u.GetForegroundWindow() != hwnd:
+        _LAST_REASON = "Foreground window changed during desktop capture"
+        return None
+    box = input_box_from_image(screen, rect, ai_layout=ai_layout)
+    if not box and ai_layout:
+        _LAST_REASON = f"No input box in desktop capture ({screen.width}x{screen.height}), window frame={img is not None}"
+    return box
 
+
+def input_box_from_image(img, rect, *, ai_layout=False):
     wl, wt_, wr, wb = rect
     W, H = wr - wl, wb - wt_
     if W < 200 or H < 200:
         return None
     px = img.load()
     sw, sh = img.size
-    x0, x1 = 0, min(sw, W)
+    x0, x1 = (int(W * 0.22) if ai_layout else 0), min(sw, W)
 
     def longest_panel_run(y):
         """该行最长的"面板色"连续段（深色主题下输入框与侧边栏同色，比页面背景亮）。
@@ -597,7 +636,9 @@ def _find_input_box_once(hwnd):
     best = None
     for y in range(y_lo, y_hi, 3):
         s, e, w = longest_panel_run(y)
-        if w > W * 0.35 and (best is None or w > best[2]):
+        if ai_layout and not (W * 0.43 <= (s + e) / 2 <= W * 0.84):
+            continue
+        if w > W * (0.23 if ai_layout else 0.35) and (best is None or w > best[2]):
             best = (s, e, w, y)
     if not best:
         return None
@@ -624,7 +665,9 @@ def _find_input_box_once(hwnd):
         bottom = y
         y += 1
 
-    if bottom - top < 40:      # 太薄，肯定不是输入框
+    if ai_layout and not (H * 0.91 >= top >= H * 0.60 and H * 0.78 <= bottom and bottom - top <= H * 0.30):
+        return None
+    if bottom - top < (max(25, int(H * 0.05)) if ai_layout else 40):      # 太薄，肯定不是输入框
         return None
     # 局部坐标换回屏幕坐标（点击要用屏幕坐标）
     return (wl + left, wt_ + top, wl + right, wt_ + bottom)
@@ -665,29 +708,65 @@ def set_clipboard(text):
     k32.GlobalUnlock.argtypes = [ctypes.c_void_p]
 
     data = text.encode("utf-16-le") + b"\x00\x00"
-    h = k32.GlobalAlloc(0x0042, len(data))       # GMEM_MOVEABLE | GMEM_ZEROINIT
-    p = k32.GlobalLock(h)
-    ctypes.memmove(p, data, len(data))
-    k32.GlobalUnlock(h)
-
-    if not u.OpenClipboard(None):
-        raise RuntimeError("打不开剪贴板（可能被其他程序占用）")
-    u.EmptyClipboard()
-    u.SetClipboardData(13, h)                    # CF_UNICODETEXT
-    u.CloseClipboard()
+    k32.GlobalFree.argtypes = [ctypes.c_void_p]
+    k32.GlobalFree.restype = ctypes.c_void_p
+    create = u.CreateWindowExW
+    create.argtypes = [wt.DWORD, wt.LPCWSTR, wt.LPCWSTR, wt.DWORD,
+                       ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int,
+                       wt.HWND, wt.HMENU, wt.HINSTANCE, ctypes.c_void_p]
+    create.restype = wt.HWND
+    u.DestroyWindow.argtypes = [wt.HWND]
+    owner = create(0, "STATIC", None, 0, 0, 0, 0, 0, wt.HWND(-3), None, None, None)
+    if not owner:
+        raise RuntimeError("Cannot create a clipboard owner window")
+    h = None
+    try:
+        h = k32.GlobalAlloc(0x0042, len(data))
+        if not h:
+            raise RuntimeError("Cannot allocate clipboard text")
+        p = k32.GlobalLock(h)
+        if not p:
+            raise RuntimeError("Cannot lock clipboard text")
+        ctypes.memmove(p, data, len(data))
+        k32.GlobalUnlock(h)
+        for _ in range(20):
+            if u.OpenClipboard(owner):
+                break
+            time.sleep(0.1)
+        else:
+            raise RuntimeError("Clipboard busy for 2 seconds")
+        try:
+            if not u.EmptyClipboard() or not u.SetClipboardData(13, h):
+                raise RuntimeError("Cannot publish Unicode clipboard text")
+            h = None  # Windows owns the memory after a successful transfer.
+        finally:
+            u.CloseClipboard()
+    finally:
+        if h:
+            k32.GlobalFree(h)
+        u.DestroyWindow(owner)
+    return u.GetClipboardSequenceNumber()
 
 
 # ---------- 主流程 ----------
-def send_message(text, dry=False, title_part="WorkBuddy", wait=180, exe=None):
-    # 不管进程在不在都先拉起一次，让窗口到前台（单实例应用会自己转发）
-    ok, info = launch_workbuddy(exe, title_part=title_part)
-    log(f"拉起 WorkBuddy：{info}")
-    if not ok:
-        return False, info
-    found = find_window(title_part)
+def send_message(text, dry=False, title_part="WorkBuddy", wait=180, exe=None, *, bound=None, ai_layout=False, before_submit=None):
+    if bound is None:
+        ok, info = launch_workbuddy(exe, title_part=title_part)
+        log(f"拉起 WorkBuddy：{info}")
+        if not ok:
+            return False, info
+        found = find_window(title_part)
+    else:
+        found = bound()
     if not found:
-        return False, "拉起后仍没找到 WorkBuddy 窗口"
+        return False, "没有找到已绑定的 WorkBuddy 会话窗口"
     hwnd, title, _ = found
+
+    def still_bound():
+        if bound is None:
+            return True
+        current = bound()
+        return current is not None and current[0] == hwnd
 
     if not activate(hwnd):
         return False, "窗口无法前置（可能被系统拒绝或有全屏程序在前台）"
@@ -705,7 +784,9 @@ def send_message(text, dry=False, title_part="WorkBuddy", wait=180, exe=None):
     while time.time() < deadline:
         n += 1
         time.sleep(0.6 if n == 1 else 1.6)
-        box = find_input_box(hwnd)
+        if not still_bound():
+            return False, "WorkBuddy 会话已变化"
+        box = find_input_box(hwnd, ai_layout=ai_layout)
         if box:
             break
         if u.IsIconic(hwnd):
@@ -726,28 +807,46 @@ def send_message(text, dry=False, title_part="WorkBuddy", wait=180, exe=None):
 
     # 点之前再确认一次前台：设置里粘贴、回车都是发给当前前台窗口的，
     # 一旦中途被别的窗口抢走，Delete 和 Ctrl+V 就会落进别人的输入框。
-    if u.GetForegroundWindow() != hwnd and not activate(hwnd):
+    if not still_bound() or (u.GetForegroundWindow() != hwnd and (bound is not None or not activate(hwnd))):
         return False, "发送前窗口失去前台，已放弃（没有键入任何按键）"
     _clear_topmost(hwnd)
 
     # 点进文字区：横向取中间偏左，纵向取上部（避开底部按钮行）
     tx = int(left + (right - left) * 0.45)
     ty = int(top + (bottom - top) * 0.30)
+    if ai_layout and not owns_screen_point(hwnd, tx, ty):
+        return False, "WorkBuddy AI input point is covered by another window"
     click(tx, ty)
 
-    # 清空可能残留的草稿
+    if bound is not None and (u.GetForegroundWindow() != hwnd or not still_bound()):
+        return False, "WorkBuddy 会话已变化"
+
+    try:
+        clipboard_sequence = set_clipboard(text)
+    except RuntimeError as exc:
+        return False, str(exc)
+
+    if bound is not None and (u.GetForegroundWindow() != hwnd or not still_bound()):
+        return False, "WorkBuddy conversation changed before pasting"
+    if bound is not None and u.GetClipboardSequenceNumber() != clipboard_sequence:
+        return False, "Clipboard changed before pasting"
     combo(0x11, 0x41)          # Ctrl+A
     key(0x2E); key(0x2E, False)  # Delete
-    time.sleep(0.2)
-
-    set_clipboard(text)
-    time.sleep(0.15)
+    if bound is not None and (u.GetForegroundWindow() != hwnd or not still_bound()
+                              or u.GetClipboardSequenceNumber() != clipboard_sequence):
+        return False, "WorkBuddy focus or clipboard changed before pasting"
     combo(0x11, 0x56)          # Ctrl+V
     time.sleep(0.6)
 
     if dry:
         return True, f"已粘贴但未发送（输入框 {left},{top}~{right},{bottom}；点击点 {tx},{ty}）"
 
+    if bound is not None and (u.GetForegroundWindow() != hwnd or not still_bound()):
+        return False, "WorkBuddy 会话已变化"
+    if before_submit is not None:
+        before_submit()
+        if u.GetForegroundWindow() != hwnd or not still_bound():
+            return False, "WorkBuddy focus changed before submission"
     key(0x0D); key(0x0D, False)   # Enter
     time.sleep(0.5)
     _clear_topmost(hwnd)          # 发完再摘一次，别让它压着别的窗口

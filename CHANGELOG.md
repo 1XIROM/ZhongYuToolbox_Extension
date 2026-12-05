@@ -2,8 +2,25 @@
 
 按日期倒序。每个条目都能在 `docs/` 里找到对应的复现步骤或验证数据。
 
-## 未发布 — 移除 Windows 启动器的本机路径依赖
+## 未发布 — WorkBuddy 独立入口
 
+- 新增 `答题-WorkBuddy.bat`，通过 `WorkBuddy` 云笔记文件夹收发。沿用当前会话绑定、10 秒扫描、渲染和恢复功能。
+- 混合版菜单集中在 Codex、DeepSeek 及其扩展功能。四个旧答题批处理归档到 `legacy/` 并标为废弃。
+- README 更新入口和使用场景，补充 Codex 线路上配置 GPT 6.2 Sol 的方法。
+
+## 未发布 — 优化混合版恢复、标题和排版
+
+- 混合版启动菜单和主要交互提示改用中文。菜单 `D` 固定运行 DeepSeek Harness 和 Codex，每 10 秒监测并回传，独立于保存的线路选择。
+- 菜单 `R` 按本地任务号恢复，菜单 `7` 分别选择四项扩展功能，DeepSeek 完全访问使用 `[FA]` 标记。
+- 三条答题线路支持草稿概述字段。编号结果使用「编号 概述」。已有结果继续通过原有结果 ID 去重。
+- 简单链状有机物可自动横排或指定主链。短尾页检查可在保持文字和图片完整时减少页数。
+- 监测日志记录新任务从发现到开工的等待时间。
+
+## 未发布 — 发布配置与 Windows 路径
+
+- 旧网页的云笔记入口随本机学校配置选站点，PDF 上传从本次对象存储回执确定入口。
+- 清空文字模型与生图模板中的 Key 字段，忽略各级目录中的旧版 `config.api.json`。补充首次配置、双线路自检和任务恢复说明。
+- 旧版 DeepSeek 启动器从自身位置寻找 `pipeline/` 和 `web-toolbox/`，Python 渲染器通过系统环境变量查找浏览器、Codex 与中文字体。清除提示词、流水线指南和帮助中的本机用户目录。
 - 旧版 Windows 启动器和 Codex 队列默认定位到仓库内的 `pipeline/`，不再依赖特定盘符。外置流水线通过环境变量指定。
 - 工具箱优先使用随仓库提供的 `web-toolbox/`。Codex、WorkBuddy 和 DeepSeek Harness 从 PATH 或系统安装目录查找，非标准安装可在本机指定。
 - `note_answer.py` 的 `DEFAULT_TOOLBOX` 硬编码同样改为 `ANSWER_WORKBUDDY_ROOT` 环境变量；未设置时不再指向本机固定目录，改为跟随仓库内的 `pipeline/`。
@@ -22,7 +39,14 @@
 | `pipeline/mix/启动云笔记工具-笔记答题-Codex.bat` | `pipeline/mix/答题-Codex-单线路.bat` | Codex 单线路 |
 | `pipeline/mix/启动云笔记工具-笔记答题-DeepSeek Harness.bat` | `pipeline/mix/答题-DeepSeek-单线路.bat` | DeepSeek 单线路 |
 
-改名带出的引用同步（否则会找不到文件）：`launch-auto.ps1` 改为找 `仅同步-云笔记.bat`；`答题-混合版.bat` 的菜单 9 改为找 `答题-WorkBuddy-笔记唤醒.bat`；`codex-wake.ps1`、`note_answer.py` 里的提示文案一并更新。
+改名带出的引用同步（否则会找不到文件）：`launch-auto.ps1` 改为找 `仅同步-云笔记.bat`；`codex-wake.ps1`、`note_answer.py` 里的提示文案一并更新。
+
+## 2026-12-04 — 混合版队列与故障追踪
+
+- Codex、DeepSeek Harness 和生图支持本机 Key 文件。模板随仓库提供，真实文件由 Git 忽略。
+- WorkBuddy 使用混合版队列处理同一云端文件夹中的输入和输出。支持绑定专用窗口和编辑后续投递提示词。
+- 生图可附文字页，新截屏标题省略年份。持续监测将 PDF 转换交给独立后台队列，复用公式渲染的无头浏览器。
+- 批处理增加最近失败菜单，按运行编号和任务号追踪扫描、投递、渲染、上传和回读。
 
 ## 2026-12-03 — 加入推荐的云笔记混合版
 
@@ -80,7 +104,7 @@
 
 **已知问题**
 
-- `chem_draw.py` 与 `titleFromHtml()` 都依赖本机约定：前者写死 Python 3.14 路径，后者靠文件名前缀识别编号。换机器要改路径；旧命名文件重传会退回时间标题。
+- `chem_draw.py` 与 `titleFromHtml()` 都依赖本机约定：前者需要装有 RDKit 的 Python 环境，后者靠文件名前缀识别编号。旧命名文件重传会退回时间标题。
 - 栈只起来一半（8088 在、9222 不在）时，bat 等满 15 秒后会退回 `/watch`，由 Python 自己做云端扫描与上传——这时 watcher 也在跑，两边可能同时对同一条笔记动作，属于可接受的重复，不会丢内容。
 - `output/` 里 2026-11-29 之前的成品仍是 `_答案横版` 旧名，与新文件并存。
 
@@ -400,7 +424,7 @@ README 同步：目录表新增该文档；「两条链」一节补充「作答�
 
 **定位过程**
 
-1. 页面内统计：293 个 `<img>` 中 21 个 `naturalWidth === 0`，失败地址全是 `http://nswgy-alicdn.zyai.cc/quora_v2/res/...png`。
+1. 页面内统计：293 个 `<img>` 中 21 个 `naturalWidth === 0`，失败地址全是 `<当时的学校资源域名>/quora_v2/res/...png`。
 2. curl 直连该地址 → `200 image/png 515 KB`；**加上 `Referer: http://127.0.0.1:8088/` 后 → `403 text/html`**。
 3. 页面内 `new Image()` 加载同一地址 → `onerror`，与 `<img>` 表现一致（页面自身 CSP 为空、无 `referrerpolicy` 设置）。
 
@@ -539,7 +563,7 @@ OSS 上传失败（11/16）：…/a2b4fb47-…_file.bin
 - **下载中转探活改为惰性**：`detectLocalProxy()` 原来每次加载都探一次 `zytbdownloadagent.loshop.com.cn`，现改为「只有在本地代理与同源转发都不可用、且确实需要代理时才探一次」。
 - **修掉「课表」按钮的学校硬编码**：原来写死 `sxz.school.zykj.org` + `apiHost=zyapi.loshop.com.cn`，换学校就串；改用 `window.navSrc("#/class")`，跟着当前登录学校走。
 
-实测（8088 已登录页面）：加载期请求 = 本地静态 + 同源代理 + `nswgy-api.zyai.cc` ×2 + `127.0.0.1:5005` 探活，**`loshop` 命中 0**；点「在线专栏」后 iframe 指向 `https://nswgy.zyai.cc/navPage.html?apiHost=https://nswgy-api.zyai.cc&apiToken=...`。
+实测（8088 已登录页面）：加载期请求 = 本地静态 + 同源代理 + 学校 API ×2 + `127.0.0.1:5005` 探活，**`loshop` 命中 0**；点「在线专栏」后 iframe 指向 当前学校的 `navPage.html`。
 
 仍会用到作者服务器的只剩「老师分享」（`zytbshareapi.loshop.com.cn`），只在主动点分享时请求，需要替代服务端才能真正去掉。
 

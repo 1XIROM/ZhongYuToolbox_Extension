@@ -22,7 +22,7 @@
 
     function base() {
         // 专栏接口只认老 host（http://<学校代码>.api.zykj.org）。
-        // 新 host（nswgy-api.zyai.cc）一律 403/404，测它没有意义。
+        // 新 host一律 403/404，测它没有意义。
         const stored = localStorage.getItem('navApiHost');
         if (stored && /^https?:\/\//.test(stored)) return stored.replace(/\/+$/, '');
         return schoolHost(localStorage.getItem('colSchool') || 'sxz');
@@ -123,7 +123,7 @@
             out('还没有「专栏 token」。\n\n' +
                 '请先在页面顶部填 学校代码/用户名/密码，点「专栏登录」，再点这个诊断。\n\n' +
                 '原因：专栏接口只认老 host（http://sxz.api.zykj.org）签发的 token；\n' +
-                '你正常登录拿的是新 host（nswgy-api.zyai.cc）token，打专栏接口必然 403/404，\n' +
+                '你正常登录拿的是新 hosttoken，打专栏接口必然 403/404，\n' +
                 '所以这个诊断必须先有专栏 token 才有意义。');
             return;
         }

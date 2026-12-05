@@ -1,0 +1,9 @@
+[codex]
+api_key = ""
+base_url = "" # Responses API base URL
+model = ""
+
+[deepseek]
+api_key = ""
+base_url = "" # OpenAI-compatible Chat Completions base URL
+model = ""

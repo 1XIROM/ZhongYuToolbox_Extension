@@ -1,0 +1,4 @@
+[image]
+api_key = ""
+base_url = "" # Defaults to the existing Kedaya image endpoint
+model = "" # Defaults to the existing image model

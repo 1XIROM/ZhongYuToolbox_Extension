@@ -63,10 +63,9 @@ rem ===========================================================================
 setlocal EnableExtensions EnableDelayedExpansion
 chcp 65001 >nul
 title Cloud note - answer pipeline
-cd /d "%~dp0"
-
-set "ROOT=%~dp0"
-if "%ROOT:~-1%"=="\" set "ROOT=%ROOT:~0,-1%"
+set "ROOT=%~dp0..\pipeline"
+if defined ZY_WB_PIPELINE_DIR set "ROOT=%ZY_WB_PIPELINE_DIR%"
+cd /d "%ROOT%" || exit /b 2
 set "PYTHONIOENCODING=utf-8"
 set "ORCH=%ROOT%\scripts\note_answer.py"
 set "STACK=0"
@@ -114,11 +113,10 @@ if not exist "%ROOT%\html2note.js" (
   goto :run
 )
 
-for /d %%D in ("E:\WorkBuddy\*") do (
-  if not defined TOOLBOX if exist "%%~fD\serve.js" set "TOOLBOX=%%~fD"
-)
-if not defined TOOLBOX (
-  echo   [warn] no serve.js under E:\WorkBuddy\* - the toolbox page is not
+set "TOOLBOX=%~dp0..\web-toolbox"
+if defined ZY_TOOLBOX_DIR set "TOOLBOX=%ZY_TOOLBOX_DIR%"
+if not exist "%TOOLBOX%\serve.js" (
+  echo   [warn] serve.js not found - the toolbox page is not
   echo          started; cloud download needs it. Continuing with input\.
   goto :run
 )
@@ -157,6 +155,8 @@ if errorlevel 1 (
 ) else (
   echo   port 9222 : already listening
 )
+
+if not exist "%ROOT%\.workbuddy\" mkdir "%ROOT%\.workbuddy"
 
 rem one long-running html2note: cloud scan (10 s from config) + output scan (1 s)
 powershell -NoProfile -Command "$p = Get-CimInstance Win32_Process | Where-Object { $_.Name -eq 'node.exe' -and $_.CommandLine -like '*html2note*' }; if ($p) { Write-Host '  watcher   : already running' } else { Start-Process node -ArgumentList 'html2note.js','--watch','--check-cloud','--interval','1000' -WorkingDirectory '%ROOT%' -WindowStyle Hidden -RedirectStandardOutput '%ROOT%\.workbuddy\html2note-watch.log' -RedirectStandardError '%ROOT%\.workbuddy\html2note-watch.err.log'; Write-Host '  watcher   : started (cloud 10 s, output 1 s)' }"

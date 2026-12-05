@@ -33,7 +33,7 @@ r"""化学画图入口：给答题流水线里的模型一个固定命令，不�
 
 输出
 ----
-    [OK] E:\...\eq.png  1760x1185  68461 bytes
+    [OK] output/eq.png  1760x1185  68461 bytes
 失败时打印 [FAIL] 与原因，退出码：
     2 参数/SMILES 不合法    3 缺 RDKit    4 图片超过 4 MB
 
@@ -45,11 +45,12 @@ r"""化学画图入口：给答题流水线里的模型一个固定命令，不�
 - 单张不超过 4 MB（渲染器 `_IMG_MAX_BYTES` 的限制）。
 """
 import argparse
+import os
 import sys
 from pathlib import Path
 
 MAX_BYTES = 4 * 1024 * 1024
-CJK_FONT = r"C:\Windows\Fonts\msyh.ttc"
+WINDOWS_DIR = os.environ.get("SystemRoot")
 
 DEFAULT_W = 920
 DEFAULT_H = 560
@@ -79,7 +80,10 @@ def _pil():
 
 def _font(size: int):
     _, _, ImageFont = _pil()
-    for path in (CJK_FONT, r"C:\Windows\Fonts\msyhbd.ttc", "DejaVuSans.ttf"):
+    fonts = []
+    if WINDOWS_DIR:
+        fonts.extend(str(Path(WINDOWS_DIR) / "Fonts" / name) for name in ("msyh.ttc", "msyhbd.ttc"))
+    for path in (*fonts, "DejaVuSans.ttf"):
         try:
             return ImageFont.truetype(path, size)
         except OSError:

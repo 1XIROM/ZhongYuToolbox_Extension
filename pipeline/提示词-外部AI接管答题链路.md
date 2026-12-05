@@ -87,8 +87,8 @@
 - 无机、离子、热化学方程式用 mhchem：`$\ce{CaCO3 + 2HCl -> CaCl2 + H2O + CO2 ^}$`，
   沉淀写 `v`、气体写 `^`，条件写在箭头上 `->[浓硫酸][\Delta]`，可逆写 `<=>`。
   `v`/`^` 只在 `\ce{}` 里是箭头，与 `\downarrow`/`\uparrow` 不能混用。
-- 含环有机物用 `scripts/chem_draw.py` 出键线式（须系统 Python 3.14，主解释器没有 RDKit）：
-  `"C:/Users/38253/AppData/Local/Programs/Python/Python314/python.exe" scripts/chem_draw.py --smiles "<SMILES>" --out "<临时目录>/x.png" --label "<中文名>"`；
+- 含环有机物用 `scripts/chem_draw.py` 出键线式（须已安装 RDKit 的 Python 环境，主解释器没有 RDKit）：
+  `python scripts/chem_draw.py --smiles "<SMILES>" --out "<临时目录>/x.png" --label "<中文名>"`；
   反应式 `--reaction "A.B>>C.%H2O" --condition "浓硫酸\n△"`。
 - 链状带侧链的结构式用 KaTeX 竖挂：`\mathrm{CH_3{-}\overset{OH}{\overset{\big\vert}{CH}}{-}CH_3}`，
   取代基与碳之间要有竖线，不用括号写法。

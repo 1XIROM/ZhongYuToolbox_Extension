@@ -44,5 +44,7 @@ web-toolbox/config.local.js
 /pipeline/mix/state/
 /pipeline/mix/drafts/
 *.dpapi
-/web-toolbox/config.api.json
-/web-toolbox/config.api.key
+config.api.json
+
+**/model-keys.local.toml
+**/image-api.local.toml

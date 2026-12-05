@@ -625,7 +625,7 @@ def cloud_scan(args, toolbox: Optional[Path]) -> Tuple[int, set]:
 
     if not port_open(9222):
         logout("  [跳过] 9222 没有可用的浏览器调试端口，云笔记读不到。")
-        logout("         先跑「答题-WorkBuddy-笔记唤醒.bat」把工具箱和 Chrome 起来，再回来跑本脚本。")
+        logout("         先跑「仅同步-云笔记.bat」把工具箱和 Chrome 起来，再回来跑本脚本。")
         return 1, set()
 
     cmd = [node, str(html2note), "--cloud"]
@@ -1949,7 +1949,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--keep-rea", action="store_true",
                    help="保留 rea 的 229 个逆向工具（默认用 --patch 关掉，省约 290 KB/次）")
     p.add_argument("--ds-root", default=None,
-                   help="DS 子目录的扫描根（默认本仓库根目录 E:\\WorkBuddy\\题目）")
+                   help="DS 子目录的扫描根（默认随仓库提供的 pipeline 目录）")
     p.add_argument("--only", default="", help="只处理指定 label，逗号分隔")
     p.add_argument("--only-new", action="store_true", help="只处理本轮云扫描新增的目录")
     p.add_argument("--dry-run", action="store_true", help="只打印，不调用模型、不写文件")

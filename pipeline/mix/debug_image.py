@@ -9,6 +9,7 @@ from urllib.request import Request, build_opener
 
 from cloudnotes import CloudError, NoRedirect, proxy_handler
 import task_log
+import model_config
 
 MARKER = "[生图调试]"
 MODEL = "gpt-image-2.5-flare"
@@ -17,22 +18,25 @@ LIMIT = 32 << 20
 
 
 def credential():
+    settings = model_config.image_config()
+    if settings.get("api_key"):
+        return (settings["api_key"], model_config.endpoint(settings["base_url"] or BASE), "image-api.local.toml")
     key = os.environ.get("MIX_KEDAYA_IMAGE_API_KEY", "").strip()
     if not key:
         raise CloudError("Set MIX_KEDAYA_IMAGE_API_KEY for the intended Kedaya account")
-    return key
+    return key, BASE, "environment"
 
 
 def api(endpoint, *, payload=None, timeout=180):
-    key = credential()
+    key, base, source = credential()
     body = json.dumps(payload).encode() if payload else None
     headers = {"Authorization": "Bearer " + key, "Accept": "application/json"}
     if body:
         headers["Content-Type"] = "application/json"
     with task_log.step("kedaya_http", endpoint="/v1" + endpoint,
-                       method="POST" if body else "GET") as event:
+                       method="POST" if body else "GET", credential_source=source) as event:
         try:
-            req = Request(BASE + endpoint, body, headers)
+            req = Request(base + endpoint, body, headers)
             with build_opener(proxy_handler("MIX_MODEL_PROXY"), NoRedirect()).open(req, timeout=timeout) as response:
                 event.update(status=response.status, request_id=task_log.request_id(response.headers))
                 raw = response.read(LIMIT + 1)

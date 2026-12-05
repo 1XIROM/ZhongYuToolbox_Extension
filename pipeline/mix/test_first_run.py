@@ -62,7 +62,7 @@ class FirstRunTests(unittest.TestCase):
             self.assertNotIn(b"test-password", encrypted)
             self.assertEqual(pipeline.main(["--check"]), 0)
             self.assertEqual([call.args[1] for call in local.call_args_list], [["codex"], ["codex"]])
-            self.assertIn("0 question(s)", output.getvalue())
+            self.assertIn("0 条题目笔记", output.getvalue())
             self.assertEqual([method for method, _ in paths], ["POST", "GET", "GET"])
 
     def test_setup_does_not_replace_account_on_missing_folder(self):
@@ -82,6 +82,26 @@ class FirstRunTests(unittest.TestCase):
             self.assertEqual(pipeline.main(["--setup"]), 2)
             self.assertEqual(account.read_bytes(), b"existing settings")
             self.assertEqual([method for method, _ in paths], ["POST", "GET"])
+
+    def test_workbuddy_setup_preserves_saved_mixed_routes(self):
+        request, _ = self.fixture("WorkBuddy")
+        with tempfile.TemporaryDirectory() as td, contextlib.ExitStack() as st:
+            state = Path(td)
+            account = state / "account.dpapi"
+            cloudnotes.save_secret(account, {"origin": self.ORIGIN, "routes": ["deepseek", "workbuddy"],
+                                             "dsEngine": "api"})
+            st.enter_context(patch.object(pipeline, "STATE", state))
+            st.enter_context(self.fake_environment())
+            st.enter_context(patch.object(cloudnotes, "request", side_effect=request))
+            local = st.enter_context(patch.object(pipeline, "check_local"))
+            st.enter_context(patch("builtins.input", side_effect=["y", "test-account"]))
+            st.enter_context(patch.object(pipeline.getpass, "getpass", side_effect=[self.ALPHABET, "test-password"]))
+            st.enter_context(contextlib.redirect_stdout(io.StringIO()))
+            self.assertEqual(pipeline.main(["--route", "workbuddy", "--setup"]), 0)
+            self.assertEqual(local.call_args.args[1], ["workbuddy"])
+            secret = cloudnotes.CloudNotes(account).secret
+            self.assertEqual(secret["routes"], ["deepseek"])
+            self.assertEqual(secret["dsEngine"], "api")
 
     def test_setup_refuses_echoing_sensitive_input(self):
         import getpass

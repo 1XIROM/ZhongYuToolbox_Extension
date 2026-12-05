@@ -21,13 +21,13 @@ class FeatureTests(unittest.TestCase):
     def test_context_order_and_isolation(self):
         self.assertEqual(sorted(map(q.number, ('4.10 Next', '4.2 Middle', '4 Root'))), [(4,), (4, 2), (4, 10)])
         records = {item: {} for item in ('root', 'other')}
-        draft = '## 题设\n给定 x = 7。\n**答案**：取 x = 7。\n**解析**\n故 $x=7$。'
+        draft = '<!-- summary: 取 x = 7。 -->\n## 题设\n给定 x = 7。\n**答案**：取 x = 7。\n**解析**\n故 $x=7$。'
         q.remember(records['root'], 'folder1', '4 标题', draft)
         q.remember(records['other'], 'folder2', '4 其他', draft)
         ledger = json.loads(json.dumps(records))
         self.assertIn('取 x = 7', q.context(ledger, 'follow', 'folder1', '4.2 标题'))
         self.assertNotIn('其他', q.context(ledger, 'follow', 'folder1', '4.2 标题'))
-        self.assertEqual(q.result_title('4 标题', draft), '4 标题 取 x = 7。')
+        self.assertEqual(q.result_title('4 标题', draft), '4 取 x = 7。')
 
     def test_image_generation_and_upload_resume(self):
         bytes_out = io.BytesIO()
@@ -58,7 +58,7 @@ class FeatureTests(unittest.TestCase):
                 self.assertEqual(upload.call_args_list[0].args[5], upload.call_args_list[1].args[5])
                 self.assertTrue(upload.call_args.args[5].is_file())
             events = [json.loads(line) for log in root.glob('logs/*/*.jsonl') for line in log.read_text().splitlines()]
-            self.assertEqual([e['ok'] for e in events if e['stage'] == 'task'], [False, True])
+            self.assertEqual([e['ok'] for e in events if e['stage'] == 'task' and 'ok' in e], [False, True])
             self.assertNotIn('never logged', json.dumps(events))
 
     def test_printable_web_sources(self):
@@ -79,6 +79,7 @@ class FeatureTests(unittest.TestCase):
         def published(client, route, source, parent, record, path, persist):
             self.assertEqual(source, 'fresh')
             self.assertTrue(path.exists())
+            self.assertRegex(record['title'], r"^（\d{2}-\d{2} \d{2}:\d{2}:\d{2}）截屏$")
             record['uploaded'] = True
             persist()
 

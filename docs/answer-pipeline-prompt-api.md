@@ -93,9 +93,9 @@
   总方程式只用于配平计算，不用来代替流程。
 - **含环的有机物（苯环、环烷、环烯、杂环、桥环、多环）一律画键线式**，
   不用 $\mathrm{C_6H_5{-}}$ 这类简式——位置与成环方式表达不出来。
-  用封装好的命令，**不要自己写 RDKit/matplotlib 脚本**，且必须用系统 Python 3.14
+  用封装好的命令，**不要自己写 RDKit/matplotlib 脚本**，且必须用已安装 RDKit 的 Python 环境
   （主解释器没有 RDKit）：
-  `"C:/Users/38253/AppData/Local/Programs/Python/Python314/python.exe" scripts/chem_draw.py --smiles "<SMILES>" --out ".workbuddy/auto/tmp/<题号>/<名字>.png" --label "<中文名>"`
+  `python scripts/chem_draw.py --smiles "<SMILES>" --out ".workbuddy/auto/tmp/<题号>/<名字>.png" --label "<中文名>"`
   反应式用 `--reaction "A.B>>C.%H2O" --condition "浓硫酸\n△"`（多个 `>>` 是多步）；
   同分异构 `--grid "S1;S2" --labels "甲;乙"`；聚合物 `--smiles "*CC*" --polymer`；
   可逆 `--arrow reversible`；`%` 开头按文字画、自动排上下标。加热写 △。

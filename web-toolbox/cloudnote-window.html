@@ -142,12 +142,20 @@
                         return v.toString();
                     } catch (e) { /* 继续 */ }
                 }
-                return (origin || 'https://nswgy.zyai.cc') + '/navPage.html';
+                for (var key of ['colSchool', 'schoolCode']) {
+                    var code = ls(key).trim().toLowerCase();
+                    if (!origin && /^[a-z0-9][a-z0-9-]{0,62}$/.test(code)) origin = 'https://' + code + '.zyai.cc';
+                }
+                return origin ? origin + '/navPage.html' : '';
             }
 
             var navPage = normNavPage();
             var spaOrigin = '';
-            try { spaOrigin = new URL(navPage).origin; } catch (e) { spaOrigin = 'https://nswgy.zyai.cc'; }
+            try { spaOrigin = new URL(navPage).origin; } catch (e) {
+                main.textContent = '尚未配置学校站点';
+                sub.textContent = '请回到工具箱填写学校代码登录，再打开云笔记窗口。';
+                return;
+            }
 
             var token = ls('navToken') || ls('token');
             var apiHost = (ls('navPageHost') || ls('navApiHost') || '').trim();

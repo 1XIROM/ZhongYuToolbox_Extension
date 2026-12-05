@@ -6,30 +6,57 @@ Windows 上自动处理云笔记推荐使用仓库根目录的 [混合批处理]
 
 1. 安装 Python 3.10 或以上（需包含 `venv` 和 `pip`）、Node.js、Chrome 或 Edge，以及你打算用的模型 CLI（`codex` 或 `dsh`）。DeepSeek 兼容 API 模式不需要安装 `dsh`。本项目不替你安装系统软件，也不要求两套 CLI 都在。首次安装 Python 依赖需要访问你本机配置的 pip 源，仓库目录需可写。
 2. 在云笔记根目录建好要使用的私有文件夹：`Codex`、`DeepSeek Harness`，按完整名称匹配（不区分大小写）。双击混合批处理，选择 `5`。批处理自动创建 `pipeline/mix/.venv` 并安装缺失的 Python 依赖；后续直接复用。只需化学结构图功能时，可另行安装 RDKit：`& .\pipeline\mix\.venv\Scripts\python.exe -m pip install rdkit`（PowerShell）。
-3. 选择 Codex、DeepSeek 或两条线路。默认复用本机模型配置；DeepSeek 可选 Harness 或兼容 API。设置会启动所选 CLI 的 `--version` 或检查 API 环境变量，但不调用模型、不产生推理费用。
+3. 选择 Codex、DeepSeek 或双线路。默认复用本机模型配置；DeepSeek 可选 Harness 或兼容 API。设置会启动所选 CLI 的 `--version` 或检查 API 环境变量，但不调用模型、不产生推理费用。
 4. 输入学校代码，核对显示的 HTTPS 入口后再确认。随后输入**适用于你获授权环境的云笔记编码参数**、账号与密码；密码及编码参数不回显。已设置 `MIX_CLOUD_CODEC_ALPHABET` 时可跳过编码参数输入；学校发现服务没有返回可信 HTTPS 入口时，可设置 `MIX_CLOUD_API_ORIGIN` 手动指定。发布版不自带此参数、账号或学校私有配置；仅有学校代码时不能完成联网设置。
 5. 登录后程序只读取笔记列表；核对所选文件夹成功后才保存到 `pipeline/mix/state/account.dpapi`（Windows 用户级 DPAPI，包含账号、密码、会话、编码参数和线路选择）。验证失败不覆盖已有设置。下次打开无需在浏览器登录，失效会话可自动刷新。不要把此文件复制给别人或提交。
 6. 用菜单 `1` 复查本机工具和云笔记数量，再用 `2` 生成本地答案确认模型权限和实际渲染效果。检查本地输出后才用 `3` 生成并回传、`4` 回传已有结果，或主动选择 `6` 开启每 10 秒监测和自动回传。
 
 两个单线路批处理共用账号状态，但只运行指定的线路。用单线路批处理进行首次设置时，混合版也会采用这次保存的线路；要更换线路请在混合版重新设置。无菜单的脚本调用示例（PowerShell）：`& '.\答题-混合版.bat' --check`。
 
+从仓库根目录执行以下 PowerShell 命令可以复查安装和账号状态。
+
+```powershell
+& '.\答题-混合版.bat' --help
+& '.\答题-混合版.bat' --route dual --ds-engine harness --check
+```
+
+第二条命令需要已配置的学校账号和两条模型线路。它检查本地工具和云笔记列表。实际模型权限和渲染可用菜单 `2` 或指定 `--note-id ID` 的单次本地运行验证。
+
 ## 模型和代理
 
 | 设置 | 用法 |
 | --- | --- |
-| Codex | 默认使用本机 Codex 配置。`MIX_CODEX_PROFILE`、`MIX_CODEX_MODEL` 或 `--codex-profile`、`--codex-model` 可选本机配置的模型和中转。 |
+| Codex | 默认使用本机 Codex 配置。`MIX_CODEX_PROFILE`、`MIX_CODEX_MODEL` 或 `--codex-profile`、`--codex-model` 可选本机配置的模型和中转，例如 GPT 6.2 Sol。模型 ID 按服务商配置填写。 |
 | DeepSeek Harness | 默认使用已配置的 `headless` profile。可通过 `MIX_DS_PROFILE` 或 `--ds-profile` 选择 profile。指定模型时同时提供 `MIX_DS_PROVIDER` 和 `MIX_DS_MODEL`，或使用对应的命令行选项。 |
 | DeepSeek 兼容 API | 设置时选择兼容 API（或传 `--ds-engine api`），使用本机的 `MIX_DS_API_BASE`、`MIX_DS_API_KEY` 和 `MIX_DS_MODEL`。 |
 | 代理 | `MIX_MODEL_PROXY` 用于模型请求。使用本机 7890 端口时，将它设为 `http://127.0.0.1:7890`。`MIX_HTTP_PROXY` 单独用于学校 API 和学校对象存储。 |
 | Codex 生图 | 支持的中转为 Kedaya。设置自己有权使用的 `MIX_KEDAYA_IMAGE_API_KEY`。可用 `--image-model` 选择模型。 |
 
+把 [文字模型模板](model-keys.example.toml) 复制为 `model-keys.local.toml`。在 `[codex]` 和 `[deepseek]` 分别填写 Key、对应的 API 基址与模型 ID。Codex 线路使用 Responses API，DeepSeek Harness 线路使用兼容 Chat Completions 的 provider。该线路留空时沿用它的客户端配置。已填写的 Key 被拒绝时保留失败记录，由使用者修正配置。
+
+把 [生图模板](image-api.example.toml) 复制为 `image-api.local.toml`。生图先读取该文件，Key 留空时读取 `MIX_KEDAYA_IMAGE_API_KEY`。图和说明放在同一条云笔记，先显示图片，再附文字页。两个 `.local.toml` 都被 Git 忽略。
+
+## WorkBuddy 会话
+
+在云笔记根目录建立私有文件夹 `WorkBuddy`。打开左侧置顶的专用会话，手动发送首条提示词。后续任务由程序发送 [固定提示词](prompts/WorkBuddy.md)。例如，可在专用会话发出以下首条提示词。
+
+> 收到「检测到新笔记素材」后，读取素材并将完整 Markdown 写到任务指定的草稿路径。学习类按答案、解析、补充理解和高中范围排版。通用问答第一行写 `<!-- format: general -->`，可按内容组织。标题前加 `<!-- summary: 简要概述考点或交付内容 -->`，通用问答把概述放第二行。由混合版负责渲染和上传。
+
+打开仓库根目录的 [`答题-WorkBuddy.bat`](../../答题-WorkBuddy.bat)，共用已保存的学校账号，首次使用可选 `5` 配置。用独立版菜单 `9` 绑定该会话。菜单 `6` 开始监测，每 10 秒扫描并将通过校验的结果回传到 `WorkBuddy` 文件夹。自动查找优先选择 WorkBuddy AI，也可以手动输入 `WorkBuddyAI.exe` 或 `WorkBuddy.exe` 的完整路径。任务到达时会自动还原并唤起已绑定窗口。每次启动 WorkBuddy AI 后，先切到左侧置顶的专用会话再开始监测。若窗口标题只显示应用名称，请在投递期间保持该会话打开。应用重启后用菜单 `9` 重新绑定。独立版按顺序发送 [固定提示词](prompts/WorkBuddy.md)，校验草稿并回传原目录。
+
 ## 处理方式
 
-- Codex 和 DeepSeek Harness 读取各自文件夹的直属笔记，按来源笔记 ID 去重。标题使用「原笔记标题 + 空格 + 回答概述」。同一线路的 `4`、`4.1`、`4.2` 等笔记共享题组上下文。
+- Codex 和 DeepSeek Harness 读取各自文件夹的直属笔记，按来源笔记 ID 去重。三条答题线路的编号笔记使用「编号 + 空格 + 回答概述」作为结果标题。概述取自草稿的 `<!-- summary: … -->`，缺失时使用草稿主题。同一线路的 `4`、`4.1`、`4.2` 等笔记共享题组上下文。
 - 持续监测每 10 秒扫描目录。单条笔记连续失败时，依次等待 60、120、240、480、900 秒，之后维持 900 秒。结果上传后会回读核对。
-- 混合版 `6` 只运行已配置的模型线路，默认不开启截屏、生图、完全访问或 WorkBuddy。`7` 是显式组合模式，另会启动原 WorkBuddy 唤醒批处理；`9` 单独启动原 WorkBuddy，需要先按旧版方法设置浏览器登录。
-- 截屏需要云笔记根目录下的 `截屏` 私有文件夹。首次扫描记住已有笔记，此后新笔记触发主屏截图，并回传到同一文件夹。只有混合版 `7`、`S` 或显式传入 `--screenshot` 才会启用它。
-- `--codex-live-search` 开启 Codex 实时搜索。混合版的 `7` 和 `I` 允许 Codex 生图。`7` 还允许标题含 `fa` 的 DeepSeek Harness 笔记使用完全访问。使用这个选项前，检查要交给模型处理的资料。
+- 混合版 `6` 使用已配置的 Codex / DeepSeek 线路，`7` 可分别选择 DeepSeek FA、截屏和 Codex 生图。菜单 `D` 固定使用 DeepSeek Harness 和 Codex，每 10 秒扫描两者的文件夹并回传。`D` 独立于菜单 `5` 保存的线路和 DeepSeek 兼容 API 选项。
+- 截屏需要云笔记根目录下的 `截屏` 私有文件夹。首次扫描记住已有笔记，此后新笔记触发主屏截图，以 `（12-04 18:30:05）截屏` 的格式回传到同一文件夹。只有混合版 `7`、`S` 或显式传入 `--screenshot` 才会启用它。
+- `--codex-live-search` 开启 Codex 实时搜索。混合版的 `7` 和 `I` 允许 Codex 生图。`7` 还允许标题含 `[FA]`（不区分大小写） 的 DeepSeek Harness 笔记使用完全访问。使用这个选项前，检查要交给模型处理的资料。
 - `prompts/Codex.md` 和 `prompts/DeepSeek.md` 是可编辑提示词，`prompts/Schoolwork.md` 是两条线路共用的学科规范。`chem` 围栏块支持单分子、异构体对照、多步反应及聚合物。程序先生成结构图，再校验 HTML 中的图片。
+
+## 排查与恢复
+
+菜单 `L` 列出最近的失败及没有结束记录的阶段。停止当前监测后，可用菜单 `R` 查看待处理任务并输入任务号。恢复会复用现有草稿、HTML 或 PDF。恢复生图任务时会先询问是否继续，并复用已有图片。WorkBuddy 的恢复入口在独立版菜单 `R`。投递待确认时，先核对专用会话，确认未收到后输入 `RETRY`。`logs/runs/launcher.log` 记录启动入口和 Python 环境检查，`logs/runs/*.jsonl` 记录运行编号、版本、退出码与每次扫描。新任务的 `queue_wait` 记录从首次扫描到开始处理的耗时。按日志里的任务号查看模型退出码、WorkBuddy 投递与回执、渲染排队、上传 HTTP 状态和回读。日志不保存 Key、Cookie、签名下载地址或笔记正文。
+
+混合版把公式渲染和 PDF 转换交给同一个独立的无头 Chromium 服务。持续监测时，PDF 交给后台队列转换，调度器在后续扫描中上传已生成的结果。单次运行会等待本次转换完成。文字末页较短时，程序会尝试紧凑版式。只有页数减少且文字和插图内容校验一致时才采用。
 
 账号状态位于 `state/`，笔记素材、草稿、结果与日志位于 `input/`、`drafts/`、`output/` 和 `logs/`。请在提交前确认这些目录和本机凭据都被忽略。

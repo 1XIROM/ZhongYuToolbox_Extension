@@ -145,7 +145,7 @@ function Write-Report {
     $hint = @"
 1. 打开 <b>$($Root)\logs</b> 里当天的 codex-wake 日志，看这一次的完整输出。
 2. 常见原因：额度不足 / 模型被账号规则挡住 / 图为空或读不出题目 / 草稿被结构校验拦下。
-3. 处理完原因后，把 <b>.workbuddy\auto\codex-wake-failed.json</b> 里这一条删掉，再重新启动「答题-Codex.bat」，程序会自动重试这条任务。
+3. 处理完原因后，把 <b>.workbuddy\auto\codex-wake-failed.json</b> 里这一条删掉，再重新启动旧版「legacy/答题-Codex.bat」，程序会自动重试这条任务。
 "@
 
     $html = $null

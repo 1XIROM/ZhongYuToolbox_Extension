@@ -163,7 +163,7 @@ def dpapi(data, *, decrypt=False):
     free.argtypes = [ctypes.c_void_p]
     free.restype = ctypes.c_void_p
     if not func(ctypes.byref(source), None, None, None, None, 1, ctypes.byref(target)):
-        raise AuthError("Windows could not read or protect the account credentials")
+        raise AuthError("Windows 无法读取或保护账号凭据")
     try:
         return ctypes.string_at(target.data, target.size)
     finally:
@@ -199,11 +199,11 @@ class CloudNotes:
         self.persist_login = persist_login
         if secret is None:
             if not path.exists():
-                raise AuthError("Run --setup first to configure your school account")
+                raise AuthError("请先用菜单 5 或 --setup 配置学校账号")
             try:
                 secret = json.loads(dpapi(path.read_bytes(), decrypt=True))
             except (ValueError, OSError):
-                raise AuthError("Cannot read the protected account configuration") from None
+                raise AuthError("无法读取受保护的账号配置") from None
         self.secret = secret
         self.origin = https_origin(secret["origin"])
         self.token = secret.get("token", "")
@@ -233,14 +233,14 @@ class CloudNotes:
                               password=self.secret["password"], clientType=1), timeout=timeout)
         except CloudError as exc:
             if exc.status in (400, 401, 403):
-                raise AuthError("Login rejected; check credentials or complete official verification") from None
+                raise AuthError("登录被拒绝，请核对账号和密码，或在官方客户端完成验证") from None
             raise
         result = reply.get("result") or {}
         if (reply.get("success") is not True or str(result.get("roleType")) != "1"
                 or not result.get("accessToken") or any(
                     result.get(key) for key in ("needSmsVerification", "needSmsVerify", "needChangePwd")
                 )):
-            raise AuthError("Student login incomplete; verify the account through the official client")
+            raise AuthError("学生账号尚未完成登录，请在官方客户端完成验证")
         claims = jwt(result["accessToken"])
         uid = str(claims.get(CLAIM) or claims.get("sub") or "")
         if (not re.fullmatch(r"[A-Za-z0-9_-]+", uid) or (self.uid and uid != self.uid)

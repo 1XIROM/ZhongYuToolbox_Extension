@@ -1,0 +1,254 @@
+import argparse
+import contextlib
+import io
+import json
+from pathlib import Path
+import tempfile
+import threading
+import unittest
+from unittest.mock import patch
+
+from PIL import Image
+
+import debug_image
+import model_config
+import pipeline
+from render_service import PdfJobs
+import task_log
+import workbuddy
+from cloudnotes import CloudError
+
+
+class MixedRuntimeTests(unittest.TestCase):
+    def test_keys_are_independent_and_overlay_contains_only_environment_reference(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            with (patch.object(model_config, "ROOT", root), patch.object(pipeline, "STATE", root),
+                  patch.dict("os.environ", {"MIX_KEDAYA_IMAGE_API_KEY": "legacy-image-key"})):
+                self.assertEqual(debug_image.credential()[0], "legacy-image-key")
+                (root / "model-keys.local.toml").write_text('[codex]\napi_key="text-fixture"\n')
+                (root / "image-api.local.toml").write_text('[image]\napi_key="image-fixture"\n')
+                self.assertEqual(model_config.text_config("codex")["api_key"], "text-fixture")
+                self.assertFalse(model_config.text_config("deepseek").get("api_key"))
+                self.assertEqual(debug_image.credential()[0], "image-fixture")
+                overlay = pipeline.dsh_local_patch("mix-local", "fixture-model", "https://test.invalid/v1")
+                self.assertNotIn("text-fixture", overlay.read_text())
+                self.assertIn("MIX_JOB_DSH_KEY", overlay.read_text())
+                with self.assertRaises(CloudError):
+                    model_config.endpoint("https://user:secret@test.invalid/v1")
+
+    def test_codex_empty_output_has_exit_and_stage_in_log(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            args = argparse.Namespace(codex_model=None, codex_profile=None, codex_live_search=False, codex_oss=False)
+            draft = root / "draft.md"
+            draft.with_suffix(".last.txt").touch()
+
+            def empty_result(*a, **k):
+                draft.with_suffix(".last.txt").touch()
+                return argparse.Namespace(returncode=0, stdout=b"", stderr=b"")
+
+            log = root / "codex" / "test.jsonl"
+            with (patch.object(pipeline, "program", return_value="codex.cmd"),
+                  patch.object(pipeline, "run_metered", side_effect=empty_result),
+                  patch.object(model_config, "text_config", return_value={}),
+                  contextlib.redirect_stdout(io.StringIO())):
+                with self.assertRaises(CloudError), task_log.task_log(log, "test", 1):
+                    pipeline.run_codex(args, "fixture", [], draft, root, {}, lambda: None)
+            records = [json.loads(x) for x in log.read_text().splitlines()]
+            self.assertTrue(any(r.get("exit") == 0 and r.get("diagnostic") == "empty_final_message" for r in records))
+            with contextlib.redirect_stdout(io.StringIO()) as out:
+                task_log.recent_failures(root)
+            self.assertIn("empty_final_message", out.getvalue())
+
+    def test_workbuddy_serial_and_restarts_do_not_repeat_delivery(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            state = root / "state"
+            queue = state / "workbuddy-ready" / "acct"
+            queue.mkdir(parents=True)
+            first, second = "a" * 20, "b" * 20
+            (queue / f"{first}.md").write_text("first")
+            (queue / f"{second}.md").write_text("second")
+            pipeline.save(state / "acct-workbuddy.json", {"exe": "stub", "title": "stub"})
+            with patch.object(workbuddy, "desktop_adapter") as adapter, patch.object(workbuddy, "find_bound") as bound:
+                bound.return_value = None
+                with self.assertRaises(CloudError):
+                    workbuddy.dispatcher(root, state, "acct", pipeline.load, pipeline.save)()
+                adapter.return_value.send_message.assert_not_called()
+                bound.return_value = (1, "stub", None)
+                adapter.return_value.send_message.return_value = True, "submitted"
+                workbuddy.dispatcher(root, state, "acct", pipeline.load, pipeline.save)()
+                workbuddy.dispatcher(root, state, "acct", pipeline.load, pipeline.save)()
+                adapter.return_value.send_message.assert_called_once()
+                draft = root / "drafts" / "workbuddy" / f"{first}.md"
+                draft.parent.mkdir(parents=True)
+                draft.write_text("answer")
+                workbuddy.dispatcher(root, state, "acct", pipeline.load, pipeline.save)()
+                self.assertEqual(adapter.return_value.send_message.call_count, 2)
+                self.assertEqual(adapter.return_value.send_message.call_args.args[0], "second")
+
+    def test_workbuddy_recovery_targets_only_the_chosen_task(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            state = root / "state"
+            queue = state / "workbuddy-ready" / "acct"
+            queue.mkdir(parents=True)
+            first = pipeline.digest("acct", "first")[:20]
+            second = pipeline.digest("acct", "second")[:20]
+            for task in (first, second):
+                (queue / f"{task}.md").write_text(task)
+            pipeline.save(state / "acct.json", {
+                source: {"route": "workbuddy"} for source in ("first", "second")
+            })
+            pipeline.save(state / "acct-workbuddy.json", {"exe": "stub", "title": "stub"})
+            pipeline.save(queue / "delivery.json", {first: {"status": "sending", "attempt": 1}})
+            with (patch.object(pipeline, "ROOT", root), patch.object(pipeline, "STATE", state),
+                  contextlib.redirect_stdout(io.StringIO())):
+                with patch("builtins.input", side_effect=[first, ""]):
+                    self.assertIsNone(pipeline.select_recovery("acct"))
+                with patch("builtins.input", side_effect=[first, "RETRY"]):
+                    self.assertEqual(pipeline.select_recovery("acct"), ("first", "workbuddy", True, False))
+                with patch("builtins.input", return_value=second):
+                    self.assertEqual(pipeline.select_recovery("acct"), ("second", "workbuddy", False, False))
+            with (patch.object(workbuddy, "desktop_adapter") as adapter,
+                  patch.object(workbuddy, "find_bound", return_value=(1, "stub", None))):
+                adapter.return_value.send_message.return_value = True, "submitted"
+                blocked = workbuddy.dispatcher(root, state, "acct", pipeline.load, pipeline.save,
+                                               retry=True, selected={second})
+                with self.assertRaisesRegex(CloudError, "另一条 WorkBuddy 任务"):
+                    blocked()
+                adapter.return_value.send_message.assert_not_called()
+                workbuddy.dispatcher(root, state, "acct", pipeline.load, pipeline.save,
+                                     retry=True, selected={first})()
+                adapter.return_value.send_message.assert_called_once()
+                self.assertEqual(adapter.return_value.send_message.call_args.args[0], first)
+
+    def test_recovery_excludes_uploaded_images_and_requires_consent_for_pending_images(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            pipeline.save(root / "acct.json", {
+                "done": {"route": "codex", "title": "已回传生图", "image_results": {"1": {"uploaded": True}}},
+                "next": {"route": "codex", "title": "[生图调试] 待处理", "image_results": {"1": {"uploaded": False}}},
+            })
+            suffix = pipeline.digest("acct", "next")[:20]
+            with (patch.object(pipeline, "ROOT", root), patch.object(pipeline, "STATE", root),
+                  contextlib.redirect_stdout(io.StringIO()) as out):
+                with patch("builtins.input", side_effect=[suffix, ""]):
+                    self.assertIsNone(pipeline.select_recovery("acct"))
+                with patch("builtins.input", side_effect=[suffix, "y"]):
+                    self.assertEqual(pipeline.select_recovery("acct"), ("next", "codex", False, True))
+            self.assertNotIn("已回传生图", out.getvalue())
+
+    def test_dual_route_checks_both_models_with_saved_workbuddy_only(self):
+        client = argparse.Namespace(secret={"routes": ["workbuddy"], "dsEngine": "api"})
+        with (patch.object(pipeline, "locked", side_effect=contextlib.nullcontext),
+              patch.object(pipeline, "CloudNotes", return_value=client),
+              patch.object(pipeline, "check_local") as check,
+              patch.object(pipeline, "cycle", return_value=0) as cycle):
+            self.assertEqual(pipeline.main(["--route", "dual", "--ds-engine", "harness", "--check"]), 0)
+            args, routes = check.call_args.args
+            self.assertEqual(routes, ["deepseek", "codex"])
+            self.assertEqual(args.ds_engine, "harness")
+            self.assertEqual(cycle.call_args.args[2], routes)
+            self.assertEqual(client.secret, {"routes": ["workbuddy"], "dsEngine": "api"})
+
+    def test_mix_routes_migrate_saved_workbuddy_without_affecting_standalone(self):
+        self.assertEqual(pipeline.configured_routes("mix", {"routes": ["workbuddy", "codex"]}), ["codex"])
+        self.assertEqual(pipeline.configured_routes("mix", {"routes": ["workbuddy"]}), ["deepseek", "codex"])
+        self.assertEqual(pipeline.configured_routes("workbuddy", {"routes": ["codex"]}), ["workbuddy"])
+
+    def test_standalone_recovery_only_offers_workbuddy_tasks(self):
+        client = argparse.Namespace(secret={"routes": ["codex"]}, origin="fixture", uid="user")
+        with (patch.object(pipeline, "locked", side_effect=contextlib.nullcontext),
+              patch.object(pipeline, "CloudNotes", return_value=client),
+              patch.object(pipeline, "select_recovery", return_value=None) as recover):
+            self.assertEqual(pipeline.main(["--route", "workbuddy", "--recover", "--upload"]), 0)
+            self.assertEqual(recover.call_args.kwargs["routes"], ["workbuddy"])
+
+    def test_recovered_image_uses_configured_model_and_honors_explicit_override(self):
+        client = argparse.Namespace(secret={}, origin="fixture", uid="user")
+        with (patch.object(pipeline, "locked", side_effect=contextlib.nullcontext),
+              patch.object(pipeline, "CloudNotes", return_value=client),
+              patch.object(pipeline, "select_recovery", return_value=("note", "codex", False, True)),
+              patch.object(pipeline, "check_local"),
+              patch.object(model_config, "image_config", return_value={"model": "gpt-image-fixture"}),
+              patch.object(pipeline, "cycle", return_value=0) as cycle):
+            for options, model in (([], "gpt-image-fixture"),
+                                   (["--image-model", "gpt-image-override"], "gpt-image-override")):
+                with self.subTest(model=model):
+                    self.assertEqual(pipeline.main(["--recover", "--upload", *options]), 0)
+                    args = cycle.call_args.args[1]
+                    self.assertTrue(args.codex_image_debug)
+                    self.assertEqual(args.image_model, model)
+
+    def test_numbered_result_title_and_explicit_fa_marker(self):
+        draft = "<!-- format: general -->\n<!-- summary: 解一元一次方程 -->\n# 计算\n"
+        self.assertEqual(pipeline.question_context.result_title("04.10 原题", draft), "04.10 解一元一次方程")
+        summary, body = pipeline.question_context.draft_metadata(draft)
+        self.assertEqual(summary, "解一元一次方程")
+        self.assertTrue(pipeline.general_draft(body))
+        self.assertNotIn("summary:", body)
+        choice = "# 物理 · 速度和位移\n## 选择\n**答案**：AC\n"
+        self.assertEqual(pipeline.question_context.result_title("4 原题", choice), "4 速度和位移")
+        args = argparse.Namespace(ds_full_access=True)
+        self.assertTrue(pipeline.full_access(args, "4.1 计算 [fA]"))
+        self.assertFalse(pipeline.full_access(args, "4.1 surface"))
+        args.ds_full_access = False
+        self.assertFalse(pipeline.full_access(args, "4.1 [FA]"))
+
+    def test_image_and_caption_reused_after_upload_failure(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            location = root / "input"
+            location.mkdir()
+            pipeline.save(location / "resources.json", {"signature": "fixture"})
+            args = argparse.Namespace(run=True, upload=True, image_model="gpt-image-2.5-flare")
+            note = {"fileId": "src", "fileName": "fixture"}
+            entry = {}
+
+            def renderer(route, location, markdown, html):
+                self.assertIn("Caption fixture", markdown.read_text(encoding="utf-8"))
+                html.write_bytes(b"fake html")
+
+            with (patch.object(pipeline, "ROOT", root), patch.object(pipeline, "download", return_value=[]),
+                  patch.object(debug_image, "api", return_value={"data": [{"id": args.image_model}]}),
+                  patch.object(debug_image, "generate", return_value=(Image.new("RGB", (50, 50)), {})) as gen,
+                  patch.object(pipeline, "render", side_effect=renderer),
+                  patch.object(pipeline, "render_pdf", side_effect=lambda h, pdf: pdf.write_bytes(b"%PDF-fixture")) as pdf,
+                  patch.object(pipeline, "publish_image", side_effect=[CloudError("HTTP 500", 500), None]) as upload):
+                def invoke():
+                    pipeline.image_debug(None, args, note, "acct", "parent", location, "test", entry, lambda: None,
+                                         requested=("photo fixture", "Caption fixture"))
+                with self.assertRaises(CloudError):
+                    invoke()
+                invoke()
+                gen.assert_called_once()
+                pdf.assert_called_once()
+                self.assertEqual(upload.call_args_list[0].kwargs["text_pdf"], upload.call_args.kwargs["text_pdf"])
+
+    def test_pdf_failure_is_returned_to_watcher_for_retry(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            started = threading.Event()
+            finished = threading.Event()
+
+            def convert(html, pdf):
+                started.set()
+                if not finished.wait(2):
+                    raise AssertionError("background fixture timed out")
+                raise CloudError("PDF queue timeout")
+
+            jobs = PdfJobs(convert)
+            html, pdf = root / "draft.html", root / "draft.pdf"
+            try:
+                self.assertFalse(jobs.ready(html, pdf))
+                self.assertTrue(started.wait(2))
+                self.assertFalse(jobs.ready(html, pdf))
+                finished.set()
+                jobs.close()
+                with self.assertRaisesRegex(CloudError, "PDF queue timeout"):
+                    jobs.ready(html, pdf)
+            finally:
+                finished.set()
+                jobs.close()

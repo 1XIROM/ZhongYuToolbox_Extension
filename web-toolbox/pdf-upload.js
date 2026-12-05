@@ -1052,20 +1052,10 @@ async function uploadPdfAsNote() {
         // 因此模板文件要按页各存一份（它们很小），不能共用 ossPageHash 目录。
         var templateBlobs = Object.assign({}, templates);
 
-        // 先确保 OSS 基础 URL 可用（通过实际上传一个测试文件来获取）
-        if (!window.ossBaseUrl) {
-            updatePdfProgress(52, '正在获取OSS配置...');
-            // 上传第一个模板文件，从返回的文件URL中提取OSS基础URL
-            var testFileUrl = await uploadToOss(templates['page_router.bin'], userId, customFileId, ossPageHash + '/page_router.bin');
-            // 从文件URL中提取OSS基础URL（即域名部分+斜杠）
-            // 文件URL格式：https://bucket.region.aliyuncs.com/note_v2/res/userId/date/nonce/filename
-            // 我们需要提取：https://bucket.region.aliyuncs.com/
-            var urlObj = new URL(testFileUrl);
-            window.ossBaseUrl = urlObj.protocol + '//' + urlObj.host + '/';
-            
-            // 不要从 templates 里删 page_router.bin：loadTemplateFiles() 返回的是缓存对象，
-            // 删掉后同一个页面会话里第二次上传就会缺这个文件（App 打开笔记会报「获取文件位置失败」）。
-        }
+        // 从本次上传返回的 URL 获取 OSS 入口，避免切换学校时复用上次的桶。
+        updatePdfProgress(52, '正在获取OSS配置...');
+        var routerUrl = await uploadToOss(templates['page_router.bin'], userId, customFileId, ossPageHash + '/page_router.bin');
+        var ossRoot = new URL(routerUrl).origin + '/';
 
         // 模板文件不再共用一份，改为在下面的按页循环里逐页上传
 
@@ -1076,8 +1066,7 @@ async function uploadPdfAsNote() {
         // 这里跟随它实际写入的日期，否则 ossBase / 笔记 fileUrl 会和对象路径对不上。
         if (window.ossDateStr) { todayStr = window.ossDateStr; }
         // ossBase 不包含 ossPageHash，模板文件和图片文件的路径不同
-        // 使用前面已获取的 window.ossBaseUrl
-        var ossBase = window.ossBaseUrl + 'note_v2/res/' + userId + '/' + todayStr + '/' + customFileId;
+        var ossBase = ossRoot + 'note_v2/res/' + userId + '/' + todayStr + '/' + customFileId;
 
         // 缩略图：每一页都要有自己的 screenshot.png（App 按 页目录/文件名 逐页取），
         // 用该页的 PNG 渲染结果，md5 也按该页实际内容算。
@@ -1169,7 +1158,7 @@ async function uploadPdfAsNote() {
 
         // 步骤6：保存笔记
         updatePdfProgress(97, '正在保存笔记...');
-        await saveNote(userId, customFileId, noteName, todayStr);
+        await saveNote(userId, customFileId, noteName, todayStr, ossRoot);
 
         updatePdfProgress(100, '上传完成！');
         swal('成功', '笔记"' + noteName + '"已保存，共 ' + pdfImages.length + ' 页', 'success');
@@ -1203,11 +1192,7 @@ async function saveResourceList(userId, resourceList) {
     return result;
 }
 
-async function saveNote(userId, customFileId, fileName, todayStr) {
-    var token = localStorage.getItem('token');
-    // fileUrl 必须指向对象真正所在的桶（此前写死 ezy-sxz 主机，而对象都在 ezy-nswgy，
-    // App 端按 fileUrl + 页目录 + 文件名 取图会全部落空，报“获取文件位置失败”）。
-    var ossRoot = window.ossBaseUrl || 'http://ezy-nswgy.oss-cn-shenzhen.aliyuncs.com/';
+async function saveNote(userId, customFileId, fileName, todayStr, ossRoot) {
     var fileUrl = ossRoot + 'note_v2/res/' + userId + '/' + todayStr + '/' + customFileId + '/';
     var plainData = JSON.stringify({
         fileId: customFileId,

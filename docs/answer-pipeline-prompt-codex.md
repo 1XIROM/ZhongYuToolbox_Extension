@@ -1,10 +1,10 @@
 # 交接提示词（Codex 版）：题目答题链路
 
-用法：交给 Codex 作为任务指令。命令里的 `C:\Program Files\Codex\codex.cmd` 按实际安装位置改，`<流水线根目录>` 换成含 `input/`、`output/`、`scripts/` 的目录。两种方式等价：
+用法：交给 Codex 作为任务指令。命令里的 `codex` 通过 PATH 查找，`<流水线根目录>` 换成含 `input/`、`output/`、`scripts/` 的目录。两种方式等价：
 
 ```bash
 # 非交互（推荐，跑完即退，适合被脚本/定时任务调用）
-"C:\Program Files\Codex\codex.cmd" exec ^
+codex exec ^
   -C "<流水线根目录>" ^
   --skip-git-repo-check ^
   -s workspace-write ^
@@ -12,7 +12,7 @@
   "按 AGENTS.md 与 docs/answer-pipeline-prompt-codex.md 执行一轮：处理队列里所有待答任务"
 
 # 交互（调试用，能看它一步步在干什么）
-"C:\Program Files\Codex\codex.cmd" -C "<流水线根目录>"
+codex -C "<流水线根目录>"
 ```
 
 与「常驻版」提示词的唯一区别：**这份不挂哨兵、不设定时任务**。素材由 html2note 下载并入队，
@@ -38,7 +38,7 @@ Codex 被调用一次、把手上这批做完就结束；监测与上传都不�
 - 这个名字会一路带到云笔记的标题（上传脚本直接取文件名），所以按「人看一眼就知道是哪题」来取。
 
 【一次调用的流程】
-1. cd /d "E:\WorkBuddy\题目" && python scripts/pipeline.py status
+1. cd /d "<流水线根目录>" && python scripts/pipeline.py status
    有「待作答任务」就按 detected_at 顺序处理；没有就结束。
 2. 逐条处理：
    a. 读图。**两张都要读**：
@@ -123,9 +123,9 @@ Codex 被调用一次、把手上这批做完就结束；监测与上传都不�
   总方程式只用于配平计算，不用来代替流程。
 - **含环的有机物（苯环、环烷、环烯、杂环、桥环、多环）一律画键线式**，
   不用 $\mathrm{C_6H_5{-}}$ 这类简式——位置与成环方式表达不出来。
-  用封装好的命令，**不要自己写 RDKit/matplotlib 脚本**，且必须用系统 Python 3.14
+  用封装好的命令，**不要自己写 RDKit/matplotlib 脚本**，且必须用已安装 RDKit 的 Python 环境
   （主解释器没有 RDKit）：
-  `"C:/Users/38253/AppData/Local/Programs/Python/Python314/python.exe" scripts/chem_draw.py --smiles "<SMILES>" --out ".workbuddy/auto/tmp/<题号>/<名字>.png" --label "<中文名>"`
+  `python scripts/chem_draw.py --smiles "<SMILES>" --out ".workbuddy/auto/tmp/<题号>/<名字>.png" --label "<中文名>"`
   反应式用 `--reaction "A.B>>C.%H2O" --condition "浓硫酸\n△"`（多个 `>>` 是多步）；
   同分异构 `--grid "S1;S2" --labels "甲;乙"`；聚合物 `--smiles "*CC*" --polymer`；
   可逆 `--arrow reversible`；`%` 开头按文字画、自动排上下标。加热写 △。
