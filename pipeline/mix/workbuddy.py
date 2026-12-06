@@ -1,13 +1,18 @@
 """One persistent WorkBuddy conversation for the mixed queue."""
+import base64
 import ctypes
 from ctypes import wintypes
+import hashlib
 import importlib.util
+import io
+import json
 import os
 from pathlib import Path
 import re
 import shutil
 import subprocess
 import time
+import unicodedata
 
 from cloudnotes import CloudError
 import task_log
@@ -23,6 +28,7 @@ def desktop_adapter(root):
 
 INSTALLATIONS = (("WorkBuddyAI", "WorkBuddy AI"), ("WorkBuddy", "WorkBuddy"))
 APP_TITLES = {title.casefold() for _, title in INSTALLATIONS} | {stem.casefold() for stem, _ in INSTALLATIONS}
+NON_CONVERSATION_TITLES = APP_TITLES | {"????", "new task"}
 
 
 def valid_executable(candidate):
@@ -134,18 +140,72 @@ def process_identity(hwnd):
         kernel.CloseHandle(process)
 
 
-def bound_window(adapter, binding):
+def normalized_title(title):
+    title = unicodedata.normalize("NFC", title)
+    # Windows OCR inserts spaces between Chinese characters.
+    title = re.sub(r"(?<=[\u3400-\u9fff])\s+(?=[\u3400-\u9fff])", "", title)
+    return " ".join(title.split())
+
+
+def conversation_matches(adapter, hwnd, title, proof=None):
+    expected = normalized_title(title)
+    if not expected or expected.casefold() in NON_CONVERSATION_TITLES:
+        return False
+    image, _ = adapter.grab_window(hwnd)
+    if image is None:
+        return False
+    # WorkBuddy AI draws its active conversation title in the header to the right
+    # of the sidebar. Restrict OCR to that header, above the conversation body.
+    scale = (adapter.u.GetDpiForWindow(hwnd) or 96) / 96
+    left, top, bottom = (round(value * scale) for value in (285, 40, 88))
+    right = min(image.width, left + round(700 * scale))
+    if right <= left or image.height < bottom:
+        return False
+    header = image.crop((left, top, right, bottom))
+    fingerprint = hashlib.sha256(header.tobytes()).digest()
+    if proof is not None and proof.get("header") == (hwnd, fingerprint, title):
+        return True
+    with io.BytesIO() as buffer:
+        header.save(buffer, format="PNG")
+        picture = base64.b64encode(buffer.getvalue())
+    language = "zh-Hans-CN" if re.search(r"[\u3400-\u9fff]", title) else "en-US"
+    try:
+        result = subprocess.run(
+            ["powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+             "-File", str(Path(__file__).with_name("workbuddy-ocr.ps1")), language],
+            input=picture, capture_output=True, timeout=8,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    if result.returncode:
+        return False
+    lines = result.stdout.decode("utf-8", errors="replace").splitlines()
+    matched = any(normalized_title(line) == expected for line in lines)
+    if matched and proof is not None:
+        proof["header"] = (hwnd, fingerprint, title)
+    return matched
+
+
+def bound_window(adapter, binding, proof=None):
     window = adapter.find_window(binding["title"], exact=True, owner=lambda hwnd: owned_by(hwnd, binding["exe"]))
-    if not window or "generic_hwnd" not in binding:
+    if window is None:
+        return None
+    if binding["title"].casefold() not in APP_TITLES:
         return window
     hwnd = window[0]
-    if hwnd == binding["generic_hwnd"] and process_identity(hwnd) == binding.get("generic_process"):
+    if binding.get("conversation_title"):
+        return window if conversation_matches(adapter, hwnd, binding["conversation_title"], proof) else None
+    # Old bindings stored only the window/process identity. Never adopt a new
+    # process on the strength of the generic application title alone.
+    identity = process_identity(hwnd)
+    if identity and hwnd == binding.get("generic_hwnd") and identity == binding.get("generic_process"):
         return window
     return None
 
 
-def find_bound(adapter, binding):
-    return bound_window(adapter, binding)
+def find_bound(adapter, binding, proof=None):
+    return bound_window(adapter, binding, proof)
 
 
 def bind(root, path, save):
@@ -174,6 +234,19 @@ def bind(root, path, save):
         if not identity:
             raise CloudError("无法核实 WorkBuddy 窗口所属进程")
         binding.update(generic_hwnd=window[0], generic_process=identity)
+        if exe.name.casefold() == "workbuddyai.exe":
+            previous = ""
+            if path.is_file():
+                try:
+                    previous = json.loads(path.read_text(encoding="utf-8-sig")).get("conversation_title", "")
+                except (OSError, ValueError, AttributeError):
+                    pass
+            label = input(f"??????????? [{previous}]?").strip() or previous
+            if not label or normalized_title(label).casefold() in NON_CONVERSATION_TITLES or len(label) > 150:
+                raise CloudError("??????????????")
+            if not conversation_matches(adapter, window[0], label):
+                raise CloudError("???????????????????????? Windows OCR ???????")
+            binding["conversation_title"] = label
     save(path, binding)
     print("已绑定 WorkBuddy 会话")
 
@@ -229,7 +302,11 @@ def dispatcher(root, state, account, load, save, *, retry=False, selected=None):
                     next_notice = time.monotonic() + 30
                     raise CloudError("发送初始提示词后，请用菜单 9 绑定会话")
                 adapter = desktop_adapter(root)
-                bound = lambda: find_bound(adapter, binding)
+                proof = {}
+
+                def bound():
+                    return find_bound(adapter, binding, proof)
+
                 if not bound():
                     event.update(waiting="bound_window_unavailable")
                     next_notice = time.monotonic() + 30

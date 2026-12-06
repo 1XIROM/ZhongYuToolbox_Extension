@@ -1,7 +1,7 @@
 """Stable result titles and bounded, persisted question-group context."""
 import re
 
-NUMBER = re.compile(r"^([0-9]+(?:\.[0-9]+){0,10})(?=\s|$)")
+NUMBER = re.compile(r"^(?:\[fa\]\s*|fa\s+)?([0-9]+(?:\.[0-9]+){0,10})(?=\s|$)", re.I)
 
 
 def number(title):
@@ -62,9 +62,11 @@ def context(ledger, source, parent, title):
     if not group:
         return ""
     rows = ((tuple(row["context"]["number"]), row["context"]["text"]) for fid, row in ledger.items()
-            if fid != source and row.get("context") and row["context"]["folder"] == parent
+            if row.get("source_id", fid) != source and row.get("context") and row["context"]["folder"] == parent
             and row["context"]["number"][0] == group[0])
-    selected = sorted(rows, key=lambda item: item[0])[-8:]
+    ordered = sorted(rows, key=lambda item: item[0])
+    earlier = [item for item in ordered if item[0] < group]
+    selected = (earlier or ordered)[-8:]
     return "\n".join(text for _, text in selected)[-6400:]
 
 
@@ -72,7 +74,12 @@ def remember(entry, parent, title, draft):
     group = number(title)
     if not group or not draft or overview(draft) == "无可读题图":
         return
-    lines = [line.strip() for line in draft.splitlines() if line.strip()]
-    lead = "\n".join(lines[:5])[:420]
-    detail = "\n".join(line for line in lines[5:] if "$" in line or "故" in line or "结论" in line)[:420]
-    entry["context"] = {"folder": parent, "number": group, "text": f"{title[:120]}\n{lead}\n{detail}"}
+    _, body = draft_metadata(draft)
+    lines = [line.strip() for line in body.splitlines()
+             if line.strip() and not line.lstrip().startswith(("<!--", "```"))]
+    excerpt = "\n".join(lines)[:680]
+    detail = "\n".join(line for line in lines[5:] if "$" in line or "故" in line or "结论" in line)
+    if detail and detail not in excerpt:
+        excerpt = (excerpt + "\n" + detail)[:800]
+    entry["context"] = {"folder": parent, "number": group,
+                        "text": f"来源笔记 {title[:120]}\n已校验答复：\n{excerpt}"}

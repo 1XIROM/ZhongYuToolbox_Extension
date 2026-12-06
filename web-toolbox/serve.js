@@ -7,8 +7,10 @@ const https = require('https');
 const fs = require('fs');
 const path = require('path');
 const { URL } = require('url');
+const taskCenterApi = require('./task-center-api');
 
 const ROOT = path.resolve(__dirname);
+const TASK_CENTER_ROOT = path.resolve(process.env.MIX_PIPELINE_ROOT || path.resolve(ROOT, '..', 'pipeline', 'mix'));
 const PORT = Number(process.argv[2] || 8088);
 const PROXY_TIMEOUT_MS = 30000;
 const PROXY_MAX_BYTES = 64 * 1024 * 1024;
@@ -274,6 +276,7 @@ function sendFile(full, res) {
 
 http.createServer((req, res) => {
   const rawPath = req.url || '/';
+  if (taskCenterApi.handle(req, res, TASK_CENTER_ROOT)) return;
   if (rawPath === '/proxy' || rawPath.startsWith('/proxy/')) {
     return handleProxy(req, res);
   }

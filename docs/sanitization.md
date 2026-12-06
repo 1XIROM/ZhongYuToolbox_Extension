@@ -24,6 +24,11 @@
 - APK 漏洞清单与利用脚本；
 - `web-toolbox/config.local.js`（领创密钥）、`pipeline/config.json`（可能含账号密码）。
 
+## 发布前检查
+
+- 两份 `.example.toml` 模板中的 `api_key` 保持空白。实际值填写在 Git 忽略的 `.local.toml` 文件中。
+- `pipeline/mix/` 下的账号状态、草稿、素材、结果与日志可能含有笔记内容、截图、会话标题或本机路径。使用 `git status --short` 与 `git diff --cached --name-only` 核对提交范围。若敏感文件已经被 Git 跟踪，需从索引中移除。
+
 ## 如果你打算公开分发这份代码
 
 分发旧版网页前，可按下表检查其余兼容地址，再决定是否保留对应功能。

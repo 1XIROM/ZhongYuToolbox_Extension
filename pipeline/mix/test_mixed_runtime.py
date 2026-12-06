@@ -61,6 +61,46 @@ class MixedRuntimeTests(unittest.TestCase):
                 task_log.recent_failures(root)
             self.assertIn("empty_final_message", out.getvalue())
 
+    def test_workbuddy_restarted_app_requires_verified_conversation(self):
+        binding = {"exe": "WorkBuddyAI.exe", "title": "WorkBuddy AI", "generic_hwnd": 42,
+                   "generic_process": [10, 0, 1]}
+        window = (43, "WorkBuddy AI", None)
+        with (patch.object(workbuddy, "process_identity", return_value=[11, 0, 2]),
+              patch.object(workbuddy, "conversation_matches") as verify,
+              patch.object(workbuddy, "desktop_adapter") as make_adapter):
+            adapter = make_adapter.return_value
+            adapter.find_window.return_value = window
+            self.assertIsNone(workbuddy.bound_window(adapter, binding))
+            verify.assert_not_called()
+            binding["conversation_title"] = "专用测试会话"
+            verify.return_value = True
+            self.assertEqual(workbuddy.bound_window(adapter, binding), window)
+            verify.return_value = False
+            self.assertIsNone(workbuddy.bound_window(adapter, binding))
+            adapter.find_window.return_value = None
+            verify.reset_mock()
+            self.assertIsNone(workbuddy.bound_window(adapter, binding))
+            verify.assert_not_called()
+
+    def test_workbuddy_header_change_invalidates_ocr_proof(self):
+        with (patch.object(workbuddy, "desktop_adapter") as make_adapter,
+              patch.object(workbuddy.subprocess, "run") as ocr):
+            adapter = make_adapter.return_value
+            adapter.u.GetDpiForWindow.return_value = 96
+            adapter.grab_window.return_value = (Image.new("RGB", (1000, 600), "white"), None)
+            ocr.return_value = argparse.Namespace(returncode=0, stdout="专 用 测 试\n".encode("utf-8"))
+            proof = {}
+            title = "专用测试"
+            self.assertTrue(workbuddy.conversation_matches(adapter, 5, title, proof))
+            self.assertTrue(workbuddy.conversation_matches(adapter, 5, title, proof))
+            ocr.assert_called_once()
+            adapter.grab_window.return_value = (Image.new("RGB", (1000, 600), "black"), None)
+            ocr.return_value = argparse.Namespace(returncode=0, stdout=b"New Task\n")
+            self.assertFalse(workbuddy.conversation_matches(adapter, 5, title, proof))
+            self.assertEqual(ocr.call_count, 2)
+            self.assertFalse(workbuddy.conversation_matches(adapter, 5, "New Task", proof))
+            self.assertEqual(ocr.call_count, 2)
+
     def test_workbuddy_serial_and_restarts_do_not_repeat_delivery(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
@@ -108,9 +148,9 @@ class MixedRuntimeTests(unittest.TestCase):
                 with patch("builtins.input", side_effect=[first, ""]):
                     self.assertIsNone(pipeline.select_recovery("acct"))
                 with patch("builtins.input", side_effect=[first, "RETRY"]):
-                    self.assertEqual(pipeline.select_recovery("acct"), ("first", "workbuddy", True, False))
+                    self.assertEqual(pipeline.select_recovery("acct"), ("first", "workbuddy", True, False, first))
                 with patch("builtins.input", return_value=second):
-                    self.assertEqual(pipeline.select_recovery("acct"), ("second", "workbuddy", False, False))
+                    self.assertEqual(pipeline.select_recovery("acct"), ("second", "workbuddy", False, False, second))
             with (patch.object(workbuddy, "desktop_adapter") as adapter,
                   patch.object(workbuddy, "find_bound", return_value=(1, "stub", None))):
                 adapter.return_value.send_message.return_value = True, "submitted"
@@ -137,7 +177,7 @@ class MixedRuntimeTests(unittest.TestCase):
                 with patch("builtins.input", side_effect=[suffix, ""]):
                     self.assertIsNone(pipeline.select_recovery("acct"))
                 with patch("builtins.input", side_effect=[suffix, "y"]):
-                    self.assertEqual(pipeline.select_recovery("acct"), ("next", "codex", False, True))
+                    self.assertEqual(pipeline.select_recovery("acct"), ("next", "codex", False, True, suffix))
             self.assertNotIn("已回传生图", out.getvalue())
 
     def test_dual_route_checks_both_models_with_saved_workbuddy_only(self):
@@ -152,6 +192,33 @@ class MixedRuntimeTests(unittest.TestCase):
             self.assertEqual(args.ds_engine, "harness")
             self.assertEqual(cycle.call_args.args[2], routes)
             self.assertEqual(client.secret, {"routes": ["workbuddy"], "dsEngine": "api"})
+
+    def test_mix_menu_six_starts_all_routes_with_features(self):
+        import launcher
+
+        client = argparse.Namespace(secret={"routes": ["deepseek"], "dsEngine": "api"})
+        with (patch.object(pipeline, "locked", side_effect=contextlib.nullcontext),
+              patch.object(pipeline, "CloudNotes", return_value=client),
+              patch.object(pipeline.shutil, "which", return_value="node"),
+              patch("answer_pipeline.latex.find_chrome", return_value="chrome"),
+              patch.object(pipeline, "deepseek_api_key") as key,
+              patch.object(pipeline, "run_worker", return_value=argparse.Namespace(returncode=0)),
+              patch.object(pipeline, "program", side_effect=lambda name: name),
+              patch.object(pipeline, "watch", return_value=130) as watch,
+              patch.object(launcher.sys.stdin, "isatty", return_value=False),
+              patch.object(launcher, "read_choice", return_value="6"),
+              patch.object(launcher, "prepare", return_value="python"),
+              patch.object(launcher, "run", side_effect=lambda _python, route, options:
+                           pipeline.main(["--route", route, *options]))):
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(launcher.main([]), 130)
+            key.assert_not_called()
+            _, args, routes = watch.call_args.args
+            self.assertEqual(routes, ["deepseek", "codex", "workbuddy"])
+            self.assertEqual((args.ds_engine, args.watch), ("harness", 10))
+            self.assertTrue(args.run and args.upload)
+            self.assertTrue(args.ds_full_access and args.screenshot and args.codex_image_debug)
+            self.assertEqual(client.secret, {"routes": ["deepseek"], "dsEngine": "api"})
 
     def test_mix_routes_migrate_saved_workbuddy_without_affecting_standalone(self):
         self.assertEqual(pipeline.configured_routes("mix", {"routes": ["workbuddy", "codex"]}), ["codex"])
@@ -170,7 +237,7 @@ class MixedRuntimeTests(unittest.TestCase):
         client = argparse.Namespace(secret={}, origin="fixture", uid="user")
         with (patch.object(pipeline, "locked", side_effect=contextlib.nullcontext),
               patch.object(pipeline, "CloudNotes", return_value=client),
-              patch.object(pipeline, "select_recovery", return_value=("note", "codex", False, True)),
+              patch.object(pipeline, "select_recovery", return_value=("note", "codex", False, True, "a" * 20)),
               patch.object(pipeline, "check_local"),
               patch.object(model_config, "image_config", return_value={"model": "gpt-image-fixture"}),
               patch.object(pipeline, "cycle", return_value=0) as cycle):
@@ -193,9 +260,13 @@ class MixedRuntimeTests(unittest.TestCase):
         self.assertEqual(pipeline.question_context.result_title("4 原题", choice), "4 速度和位移")
         args = argparse.Namespace(ds_full_access=True)
         self.assertTrue(pipeline.full_access(args, "4.1 计算 [fA]"))
+        self.assertTrue(pipeline.full_access(args, " FA 2 查询"))
+        self.assertTrue(pipeline.full_access(args, "fa 查询"))
+        self.assertFalse(pipeline.full_access(args, "FASTER 查询"))
         self.assertFalse(pipeline.full_access(args, "4.1 surface"))
         args.ds_full_access = False
         self.assertFalse(pipeline.full_access(args, "4.1 [FA]"))
+        self.assertFalse(pipeline.full_access(args, "FA 2 查询"))
 
     def test_image_and_caption_reused_after_upload_failure(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -225,6 +296,8 @@ class MixedRuntimeTests(unittest.TestCase):
                 invoke()
                 gen.assert_called_once()
                 pdf.assert_called_once()
+                with Image.open(upload.call_args.args[5]) as image:
+                    self.assertEqual(image.size, (50, 50))
                 self.assertEqual(upload.call_args_list[0].kwargs["text_pdf"], upload.call_args.kwargs["text_pdf"])
 
     def test_pdf_failure_is_returned_to_watcher_for_retry(self):

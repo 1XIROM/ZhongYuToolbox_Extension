@@ -1,4 +1,5 @@
 @echo off
+chcp 65001 >nul
 rem ---------------------------------------------------------------
 rem  ASCII-only wrapper on purpose: cmd reads .bat with the OEM code
 rem  page (936 here) and would mangle non-ASCII literals, so the real

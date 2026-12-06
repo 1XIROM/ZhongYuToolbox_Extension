@@ -29,6 +29,49 @@ class FeatureTests(unittest.TestCase):
         self.assertNotIn('其他', q.context(ledger, 'follow', 'folder1', '4.2 标题'))
         self.assertEqual(q.result_title('4 标题', draft), '4 取 x = 7。')
 
+    def test_renamed_note_downloads_again_and_loads_general_context(self):
+        class Client:
+            origin = 'test'
+            uid = 'user'
+
+        folder = {'fileId': 'parent', 'fileName': 'DeepSeek Harness', 'parentId': '0', 'type': '0'}
+        first = {'fileId': 'first', 'fileName': '3', 'parentId': 'parent', 'type': '12'}
+        follow = dict(first, fileId='follow', fileName='FA 3.3 续问')
+        options = argparse.Namespace(note_id=None, run=True, upload=False, limit=None,
+                                     screenshot=False, ds_engine='harness', ds_full_access=False,
+                                     codex_image_debug=False)
+
+        def answer(route, args, title, images, draft, record, persist, *, account, context):
+            draft.parent.mkdir(parents=True, exist_ok=True)
+            draft.write_text('<!-- format: general -->\n# 历史\n## 记录\n此前答案是四十二。', encoding='utf8')
+            if title in ('FA 3.3 续问', 'FA 3.4 续问'):
+                self.assertIn('此前答案是四十二', context)
+
+        def render(route, source, draft, html):
+            html.parent.mkdir(parents=True, exist_ok=True)
+            html.write_text('<html></html>', encoding='utf8')
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            with (patch.object(pipeline, 'ROOT', root), patch.object(pipeline, 'STATE', root / 'state'),
+                  patch.object(pipeline, 'download', return_value=[]) as download,
+                  patch.object(pipeline, 'make_draft', side_effect=answer),
+                  patch.object(pipeline, 'render', side_effect=render)):
+                def scan(note):
+                    self.assertEqual(pipeline.cycle(Client(), options, ['deepseek'], notes=[folder, first, note]), 0)
+
+                scan(follow)
+                self.assertEqual(download.call_count, 2)
+                scan(dict(follow, updateTimeStamp=12))
+                self.assertEqual(download.call_count, 2)
+                scan(dict(follow, fileName='FA 3.4 续问'))
+                self.assertEqual(download.call_count, 3)
+                scan(follow)
+                self.assertEqual(download.call_count, 3)
+                scan(dict(follow, fileId='copy'))
+                self.assertEqual(download.call_count, 4)
+                self.assertNotEqual(download.call_args_list[1].args[2], download.call_args_list[2].args[2])
+
     def test_image_generation_and_upload_resume(self):
         bytes_out = io.BytesIO()
         Image.new('RGB', (160, 80), 'red').save(bytes_out, 'PNG')

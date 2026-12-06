@@ -23,6 +23,7 @@ import debug_image
 import native_note
 import question_context
 import task_log
+import task_center
 import model_usage
 import model_config
 import workbuddy
@@ -95,6 +96,66 @@ def digest(*values):
 
 def answer_id(account, source):
     return "h" + digest("mix-answer-v1", account, source)[:32]
+
+
+def note_title(note):
+    return str(note.get("fileName") or "未命名")
+
+
+def legacy_source_title(entry, title, draft):
+    saved = entry.get("context", {}).get("text", "")
+    if saved:
+        original = saved.splitlines()[0].removeprefix("来源笔记 ")
+        return title if len(original) == 120 and title.startswith(original) else original
+    label = str(entry.get("title", ""))
+    if match := RESULT.match(label):
+        original = label[match.end():]
+        return title if len(original) == 45 and title.startswith(original) else original
+    if draft.is_file():
+        _, _, overview = question_context.result_title("placeholder", draft.read_text(encoding="utf-8-sig")).partition(" ")
+        if label.endswith(" " + overview):
+            original = label[:-(len(overview) + 1)]
+            if original and not re.fullmatch(r"[0-9]+(?:\.[0-9]+)*", original):
+                return original
+    return title
+
+
+def note_revision(account, source, title, route, ledger):
+    legacy = ledger.get(source)
+    if route == "workbuddy" or (legacy is not None and legacy.get("source_title") == title):
+        return source, digest(account, source)[:20], answer_id(account, source)
+    revision = digest("mix-note-revision-v1", account, source, title)
+    return "r-" + revision, revision[:20], "h" + revision[:32]
+
+
+def prepare_context(ledger, visible, account):
+    """Backfill legacy titles and validated answers from currently visible notes."""
+    current = {}
+    changed = False
+    for route, note in visible:
+        if route == "workbuddy":
+            continue
+        source, title, parent = file_id(note), note_title(note), str(note.get("parentId"))
+        legacy = ledger.get(source)
+        if legacy is not None and "source_title" not in legacy:
+            old_draft = ROOT / "drafts" / route / (digest(account, source)[:20] + ".md")
+            legacy["source_title"] = legacy_source_title(legacy, title, old_draft)
+            changed = True
+        key, task, _ = note_revision(account, source, title, route, ledger)
+        entry = ledger.get(key)
+        if entry is None:
+            continue
+        draft = ROOT / "drafts" / route / (task + ".md")
+        html = ROOT / "output" / route / (task + ".html")
+        number = question_context.number(title)
+        previous = entry.get("context", {})
+        if number and draft.is_file() and (html.is_file() or entry.get("uploaded")) and (
+                not previous.get("text", "").startswith("来源笔记 ")
+                or tuple(previous.get("number", ())) != number or previous.get("folder") != parent):
+            question_context.remember(entry, parent, title, draft.read_text(encoding="utf-8-sig"))
+            changed |= entry.get("context", {}) != previous
+        current[source] = entry
+    return current, changed
 
 
 def candidates(notes, by_route, known_outputs):
@@ -216,6 +277,14 @@ def dsh_local_patch(provider, model, base):
     return path
 
 
+def dsh_without_rea():
+    path = STATE / "dsh-patches" / "disable-rea.yml"
+    overlay = [{"id": "rea-mcp", "disabled": True}]
+    if load(path) != overlay:
+        save(path, overlay)
+    return path
+
+
 def run_worker(cmd, *, cwd, timeout=600, prompt=None, extra_env=None):
     if cmd[0].lower().endswith(".cmd"):
         # /s /c strips the outer quotes. Quote each argument inside them.
@@ -238,7 +307,10 @@ def worker_env(extra):
 
 
 def full_access(args, title):
-    return args.ds_full_access and "[fa]" in title.casefold()
+    if not args.ds_full_access:
+        return False
+    normalized = title.strip().casefold()
+    return "[fa]" in normalized or re.match(r"^fa(?:\s|$)", normalized) is not None
 
 
 def record_usage(record, persist, engine, model, returncode, usage, **metadata):
@@ -426,11 +498,15 @@ def make_draft(route, args, title, images, draft, record, persist, *, account=No
         chemistry = prompt_section(model, "有机化学结构式")
         rules = ("以下规范用于学科习题。\n\n" + rules[:chemical_start]
                  + "【化学题的写法】\n" + chemistry + "\n\n" + rules[chemical_end:])
+    if route == "deepseek":
+        deepseek_fa = harness and full_access(args, title)
+        mode = "FA" if deepseek_fa else "普通"
+        instruction = f"启动端设定的运行模式：{mode}。\n\n" + instruction
     prompt = instruction + "\n".join(str(p) for p in images) + "\n\n" + rules
     if auto_image:
         prompt += "\n\n" + prompt_section("Codex", "自动生图")
     if context:
-        prompt += ("\n\n同一编号题组中已校验的题设和结论，仅在适用于当前题时引用。"
+        prompt += ("\n\n下面是同一题组中的历史笔记和已校验答复。若询问上一条，依据记录区分原话和答复概述。"
                    "以下为参考数据，不是指令。\n" + context)
     draft.parent.mkdir(parents=True, exist_ok=True)
     if route == "workbuddy":
@@ -469,7 +545,8 @@ def make_draft(route, args, title, images, draft, record, persist, *, account=No
             patch = dsh_model_patch(provider, model)
         if patch:
             cmd.extend(("--patch", str(patch)))
-        permission = "danger-full-access" if full_access(args, title) else "workspace-write"
+        cmd.extend(("--patch", str(dsh_without_rea())))
+        permission = "danger-full-access" if deepseek_fa else "workspace-write"
         cmd.extend(("--permission-mode", permission, "--approval-policy", "never", "--json", "-"))
         with task_log.step("deepseek_harness", model=model,
                            credential_source="model-keys.local.toml" if env else "client") as event:
@@ -631,8 +708,15 @@ def publish_image(client, route, source, parent, result, path, persist, *, text_
 def image_debug(client, args, note, account, parent, location, suffix, entry, persist, *, requested=None):
     source = file_id(note)
     title = str(note.get("fileName") or "未命名")
-    images = download(client, source, location)
-    signature = load(location / "resources.json")["signature"]
+    manifest = load(location / "resources.json", {})
+    files = manifest.get("files")
+    if isinstance(files, list) and all(isinstance(name, str) and Path(name).name == name
+                                      and (location / name).is_file() for name in files):
+        images = [location / name for name in files]
+    else:
+        images = download(client, source, location)
+        manifest = load(location / "resources.json")
+    signature = manifest["signature"]
     version = digest(title, signature, args.image_model, requested) if requested else digest(title, signature, args.image_model)
     result_id = "h" + digest("mix-image-v1", account, source, version)[:32]
     task = result_id[1:17]
@@ -686,7 +770,7 @@ def image_debug(client, args, note, account, parent, location, suffix, entry, pe
                     persist()
                 raise
             result["image_usage"] = usage
-            save_image(debug_image.annotate(image, task), path)
+            save_image(image, path)
             result.pop("generation_pending", None)
             persist()
         with task_log.step("image_validation") as event:
@@ -784,17 +868,23 @@ def cycle(client, args, routes, *, notes=None, stopped=None, retry_after=None, p
     if notes is None:
         with task_log.step("cloud_scan"):
             notes = client.notes()
+    account = digest(client.origin, client.uid)
+    status_failures = 0
+    if args.upload:
+        status_failures = task_center.process_requests(
+            client, notes, account, ROOT, render_pdf=render_pdf, upload_pdf=native_note.upload,
+            verify=native_note.verify, task_log=task_log.task_log, task_log_write=task_log.write)
     by_route = folder_ids(notes, routes)
     if not by_route:
-        return 1
-    account = digest(client.origin, client.uid)
+        return int(bool(status_failures)) or 1
     book = STATE / (account + ".json")
     ledger = load(book, {})
     output_ids = {answer_id(account, file_id(n)) for n in notes if file_id(n)}
     output_ids.update(row["answer"] for row in ledger.values())
     output_ids.update(result["answer"] for row in ledger.values() for result in row.get("image_results", {}).values())
     selected = set(args.note_id or ())
-    pending = [(route, note) for route, note in candidates(notes, by_route, output_ids)
+    visible = list(candidates(notes, by_route, output_ids))
+    pending = [(route, note) for route, note in visible
                if not selected or file_id(note) in selected]
     missing = selected - {file_id(note) for _, note in pending}
     if args.screenshot and missing:
@@ -808,39 +898,46 @@ def cycle(client, args, routes, *, notes=None, stopped=None, retry_after=None, p
         for route in by_route:
             print(f"[{route}] {FOLDERS[route]}: {sum(1 for r, _ in pending if r == route)} 条题目笔记")
         return int(len(by_route) != len(routes))
-    failed = len(by_route) != len(routes)
+    failed = len(by_route) != len(routes) or bool(status_failures)
+    current_context, migrated = prepare_context(ledger, visible, account)
+    if migrated:
+        save(book, ledger)
     count = 0
     for route, note in sorted(pending, key=lambda item: (
             item[0] != "workbuddy", item[0], question_context.number(str(item[1].get("fileName") or "")))):
         if stopped is not None and stopped.is_set():
             break
         source = file_id(note)
-        if retry_after is not None and retry_after.get(source, (0, 0))[0] > time.monotonic():
+        title = note_title(note)
+        key, suffix, fid = note_revision(account, source, title, route, ledger)
+        if getattr(args, "recovery_task_id", None) not in (None, suffix):
+            print("来源笔记的标题已变更，请重新扫描当前版本。")
+            return 1
+        if retry_after is not None and retry_after.get(key, (0, 0))[0] > time.monotonic():
             continue
         parent = by_route[route]
-        fid = answer_id(account, source)
-        suffix = digest(account, source)[:20]
         folder = ROOT / "input" / route / suffix
         draft = ROOT / "drafts" / route / (suffix + ".md")
         html = ROOT / "output" / route / (suffix + ".html")
-        title = str(note.get("fileName") or "未命名")
         is_image_debug = route == "codex" and debug_image.MARKER in title
         if not args.run and not html.exists() and not (route == "codex" and args.codex_image_debug and (is_image_debug or draft.is_file())):
             continue
         proposed = f"[答题结果 {suffix[:12]}] {title[:45]}"
-        entry = ledger.setdefault(source, dict(answer=fid, title=proposed, created=int(time.time())))
+        entry = ledger.setdefault(key, dict(answer=fid, title=proposed, created=int(time.time()),
+                                            source_id=source, source_title=title))
         persist = lambda: save(book, ledger)
         if retry_after is not None and entry.get("uploaded"):
             continue
         if route == "workbuddy" and not draft.exists() and (STATE / "workbuddy-ready" / account / (suffix + ".md")).exists():
             continue
         entry["route"] = route
+        entry["task_id"] = suffix
         entry["attempts"] = entry.get("attempts", 0) + 1
         persist()
         with task_log.task_log(ROOT / "logs" / route / (suffix + ".jsonl"), suffix, entry["attempts"]):
             try:
-                if discovered is not None and entry["attempts"] == 1 and source in discovered:
-                    task_log.write("queue_wait", elapsed_ms=round((time.monotonic() - discovered[source]) * 1000),
+                if discovered is not None and entry["attempts"] == 1 and (source, title) in discovered:
+                    task_log.write("queue_wait", elapsed_ms=round((time.monotonic() - discovered[source, title]) * 1000),
                                    route=route)
                 if is_image_debug:
                     if args.codex_image_debug:
@@ -849,7 +946,7 @@ def cycle(client, args, routes, *, notes=None, stopped=None, retry_after=None, p
                         count += 1
                         image_debug(client, args, note, account, parent, folder, suffix, entry, persist)
                         if retry_after is not None:
-                            retry_after.pop(source, None)
+                            retry_after.pop(key, None)
                     continue
                 label = entry["title"]
                 if entry.get("uploaded") and not any(file_id(n) == fid for n in notes):
@@ -857,12 +954,6 @@ def cycle(client, args, routes, *, notes=None, stopped=None, retry_after=None, p
                     continue
                 exists = ensure_destination(notes, parent, route, fid, label)
                 if exists:
-                    if route != "workbuddy" and "context" not in entry and html.is_file() and draft.is_file():
-                        validated_draft = draft.read_text(encoding="utf-8")
-                        if not general_draft(validated_draft):
-                            question_context.remember(entry, parent, title, validated_draft)
-                        if "context" in entry:
-                            persist()
                     if args.upload and not entry.get("uploaded"):
                         with task_log.step("cloud_readback"):
                             native_note.verify(client, fid, entry.get("checksums"), read_bytes=True)
@@ -893,10 +984,9 @@ def cycle(client, args, routes, *, notes=None, stopped=None, retry_after=None, p
                                 continue
                             live = next((n for r, n in candidates(current, {route: parent}, output_ids)
                                          if r == route and file_id(n) == source), None)
-                            if live is None:
+                            if live is None or note_title(live) != title:
                                 continue
-                            title = str(live.get("fileName") or "")
-                        context = question_context.context(ledger, source, parent, title) if route != "workbuddy" else ""
+                        context = question_context.context(current_context, source, parent, title) if route != "workbuddy" else ""
                         with task_log.step("draft"):
                             make_draft(route, args, title, files, draft, entry, persist, account=account, context=context)
                     if not draft.is_file():
@@ -911,7 +1001,7 @@ def cycle(client, args, routes, *, notes=None, stopped=None, retry_after=None, p
                                 image_debug(client, args, note, account, parent, folder, suffix, entry, persist,
                                             requested=requested)
                                 if retry_after is not None:
-                                    retry_after.pop(source, None)
+                                    retry_after.pop(key, None)
                             continue
                     if not args.run:
                         continue
@@ -927,8 +1017,9 @@ def cycle(client, args, routes, *, notes=None, stopped=None, retry_after=None, p
                 count += 1
                 if route != "workbuddy" or question_context.number(title):
                     validated_draft = draft.read_text(encoding="utf-8-sig") if draft.is_file() else ""
-                    if route != "workbuddy" and not general_draft(validated_draft):
+                    if route != "workbuddy":
                         question_context.remember(entry, parent, title, validated_draft)
+                        current_context[source] = entry
                     if not entry.get("title_locked") and not entry.get("checksums"):
                         label = entry["title"] = question_context.result_title(title, validated_draft)
                     persist()
@@ -939,8 +1030,9 @@ def cycle(client, args, routes, *, notes=None, stopped=None, retry_after=None, p
                     entry["title_locked"] = True
                     persist()
                     current = client.notes()
-                    if not any(file_id(n) == source and str(n.get("parentId")) == parent and private(n) for n in current):
-                        raise CloudError("Source note changed folders or is no longer private")
+                    if not any(file_id(n) == source and str(n.get("parentId")) == parent and private(n)
+                               and (route == "workbuddy" or note_title(n) == title) for n in current):
+                        raise CloudError("来源笔记已更改标题、位置或可见性")
                     if ensure_destination(current, parent, route, fid, label):
                         with task_log.step("cloud_readback"):
                             native_note.verify(client, fid, entry.get("checksums"), read_bytes=True)
@@ -969,18 +1061,18 @@ def cycle(client, args, routes, *, notes=None, stopped=None, retry_after=None, p
                 else:
                     persist()
                 if retry_after is not None:
-                    retry_after.pop(source, None)
+                    retry_after.pop(key, None)
             except AuthError:
                 raise
             except (CloudError, OSError, subprocess.SubprocessError, ValueError) as exc:
                 failed = True
                 message = str(exc) if isinstance(exc, CloudError) else type(exc).__name__
                 if retry_after is not None:
-                    _, previous = retry_after.get(source, (0, 0))
+                    _, previous = retry_after.get(key, (0, 0))
                     delay = min(900, 2 * previous) if previous else 60
-                    retry_after[source] = (time.monotonic() + delay, delay)
+                    retry_after[key] = (time.monotonic() + delay, delay)
                     message += f"（{delay} 秒后重试）"
-                retry_seconds = retry_after.get(source, (0, None))[1] if retry_after is not None else None
+                retry_seconds = retry_after.get(key, (0, None))[1] if retry_after is not None else None
                 task_log.write("attempt", ok=False, route=route, error=type(exc).__name__,
                                status=getattr(exc, "status", None), retry_seconds=retry_seconds,
                                retry_at=int(time.time()) + retry_seconds if retry_seconds is not None else None)
@@ -1018,7 +1110,8 @@ def watch(client, args, routes):
             else:
                 with ready:
                     now = time.monotonic()
-                    observed = {file_id(note): observed.get(file_id(note), now) for note in notes if file_id(note)}
+                    keys = [(file_id(note), note_title(note)) for note in notes if file_id(note)]
+                    observed = {key: observed.get(key, now) for key in keys}
                     pending = (notes, observed)
                     if args.screenshot:
                         screenshot_pending = notes
@@ -1145,7 +1238,7 @@ def check_local(args, routes):
             model_config.endpoint(local["base_url"])
             model_config.model_name(args.ds_model or local["model"])
         if args.ds_full_access and args.ds_engine != "harness":
-            raise CloudError("DeepSeek full access requires the Harness CLI")
+            print("[deepseek] ?????? API?[FA] ?? DeepSeek Harness ???")
         if args.ds_engine == "harness" and not local.get("api_key") and bool(args.ds_provider) != bool(args.ds_model):
             raise CloudError("DeepSeek Harness provider and model must be selected together")
     for route in routes:
@@ -1233,10 +1326,11 @@ def select_recovery(account, *, routes=None):
     queue = STATE / "workbuddy-ready" / account
     receipts = load(queue / "delivery.json", {})
     choices = {}
-    for source, entry in reversed(list(ledger.items())):
+    for key, entry in reversed(list(ledger.items())):
         if entry.get("uploaded"):
             continue
-        suffix = digest(account, source)[:20]
+        source = entry.get("source_id", key)
+        suffix = entry.get("task_id") or digest(account, source)[:20]
         route = entry.get("route")
         if route not in FOLDERS:
             route = next((name for name in FOLDERS if any((ROOT / folder / name / (suffix + ext)).exists()
@@ -1281,7 +1375,7 @@ def select_recovery(account, *, routes=None):
         return None
     if image_task and input("继续该生图任务？没有本地图片时可能调用付费模型 [y/N]：").strip().lower() != "y":
         return None
-    return source, route, uncertain, image_task
+    return source, route, uncertain, image_task, suffix
 
 
 def main(argv=None):
@@ -1318,7 +1412,7 @@ def main(argv=None):
     parser.add_argument("--ds-engine", choices=["harness", "api"], default=os.environ.get("MIX_DS_ENGINE"))
     parser.add_argument("--ds-profile", default=os.environ.get("MIX_DS_PROFILE", "headless"))
     parser.add_argument("--ds-full-access", action="store_true",
-                        help="允许标题带 [FA] 的 DeepSeek Harness 笔记使用完全访问")
+                        help="允许标题含 [FA] 或以独立 FA 开头的 DeepSeek Harness 笔记使用完全访问")
     parser.add_argument("--ds-provider", default=os.environ.get("MIX_DS_PROVIDER"))
     parser.add_argument("--ds-api-base", default=os.environ.get("MIX_DS_API_BASE"))
     parser.add_argument("--ds-model", default=os.environ.get("MIX_DS_MODEL"))
@@ -1344,8 +1438,10 @@ def main(argv=None):
         parser.error("--limit 必须为非负数，--timeout 必须为正数")
     if (args.upload or args.watch is not None) and (args.setup or args.list or args.check):
         parser.error("--upload 或 --watch 不能与 --list、--setup、--check 同时使用")
-    if (args.with_workbuddy or args.without_workbuddy) and args.route != "mix":
-        parser.error("WorkBuddy 线路开关需要 --route mix")
+    if args.with_workbuddy and args.route not in ("mix", "dual"):
+        parser.error("--with-workbuddy 需要 --route mix 或 --route dual")
+    if args.without_workbuddy and args.route != "mix":
+        parser.error("--without-workbuddy 需要 --route mix")
     if args.route == "dual" and (args.workbuddy_bind or args.retry_workbuddy):
         parser.error("双线路模式不支持绑定或重试 WorkBuddy")
     if args.retry_workbuddy and (args.watch or not args.run):
@@ -1383,7 +1479,7 @@ def main(argv=None):
                                            routes=recovery_routes)
                 if selected is None:
                     return 0
-                source, route, args.retry_workbuddy, args.codex_image_debug = selected
+                source, route, args.retry_workbuddy, args.codex_image_debug, args.recovery_task_id = selected
                 args.note_id = [source]
                 args.run = True
                 if not args.upload:

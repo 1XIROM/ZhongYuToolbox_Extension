@@ -3986,84 +3986,141 @@ function getCloudNoteApiPathR(endpoint, encryptedParams) {
     return useSpecialPath() ? specialUrl : directUrl;
 }
 
-async function loadNotes(parentId = "0") {
+async function fetchCloudNotesByParent(parentId = "0") {
     const params = `parentid=${parentId}&isNoteNode=true`;
-    const encryptedParams = aesEncrypt(params);
-    const apiUrl = getCloudNoteApiPath("GetByParentId", encryptedParams);
+    const encryptedParams = window.aesEncrypt(params);
+    const response = await fetch(getCloudNoteApiPath("GetByParentId", encryptedParams), {
+        headers: { "Authorization": `Bearer ${localStorage.getItem("token")}` }, cache: "no-store"
+    });
+    if (!response.ok) throw new Error(`Cloud note list failed (HTTP ${response.status})`);
+    const json = await response.json();
+    if (!(json.code === 0 || json.code === "0")) throw new Error(json.msg || "Cloud note list failed");
+    const data = JSON.parse(window.aesDecrypt(json.data) || "{}");
+    if (!Array.isArray(data.noteList)) throw new Error("Invalid cloud note list response");
+    return data.noteList;
+}
+window.fetchCloudNotesByParent = fetchCloudNotesByParent;
 
+async function loadNotes(parentId = "0") {
+    window._cloudNoteParent = String(parentId);
     try {
-        const res = await fetch(apiUrl, {
-            headers: {
-                "Authorization": `Bearer ${localStorage.getItem("token")}`
-            }
-        });
-        const json = await res.json();
-        if (json.code !== 0) {
-            console.error("获取笔记失败", json.msg);
-            return;
-        }
-
-        const dataStr = aesDecrypt(json.data);
-        const data = JSON.parse(dataStr);
-        renderNotes(data.noteList);
+        renderNotes(await fetchCloudNotesByParent(parentId));
     } catch (err) {
-        console.error("请求或解密出错", err);
+        console.error("Cloud note read failed", err);
+        const container = document.getElementById("noteList");
+        if (container) container.textContent = `Cloud note read failed: ${err.message}`;
     }
 }
 
-// ============ 渲染笔记列表 ============
-// ============ 渲染笔记列表 ============
 function renderNotes(notes) {
     const container = document.getElementById("noteList");
-    container.innerHTML = ""; // 清空
-
-    if (!notes || notes.length === 0) {
-        container.innerHTML = `<div class="text-center text-muted py-4">（此文件夹为空）</div>`;
+    if (!container) return;
+    const rows = Array.isArray(notes) ? [...notes] : [];
+    window._cloudNoteNodes = rows;
+    container.replaceChildren();
+    if (rows.length === 0) {
+        container.textContent = "\uFF08\u6B64\u6587\u4EF6\u5939\u4E3A\u7A7A\uFF09";
+        container.className = "list-group list-group-flush text-center text-muted py-4";
         return;
     }
-
-    // ✅ 文件夹优先 + 名字排序
-    notes.sort((a, b) => {
-        if (a.type === 0 && b.type !== 0) return -1;
-        if (a.type !== 0 && b.type === 0) return 1;
-        return a.fileName.localeCompare(b.fileName, "zh-Hans-CN");
+    container.className = "list-group list-group-flush";
+    rows.sort((a, b) => {
+        const af = String(a.type) === "0", bf = String(b.type) === "0";
+        if (af && !bf) return -1;
+        if (!af && bf) return 1;
+        return String(a.fileName || "").localeCompare(String(b.fileName || ""), "zh-Hans-CN");
     });
-
-    notes.forEach(note => {
-        const isFolder = note.type === 0;
-        const iconPath = isFolder ? "/folder.svg" : "/note.svg";
-
-        const item = document.createElement("a");
-        item.className = "list-group-item list-group-item-action d-flex justify-content-between align-items-center";
-        item.href = "javascript:void(0)";
-
-        if (isFolder) {
-            item.onclick = () => enterFolder(note.fileId, note.fileName);
-        } else {
-            item.onclick = () => noteDownload(note.fileId, note.fileName);
+    for (const note of rows) {
+        const isFolder = String(note.type) === "0";
+        const row = document.createElement("div");
+        row.className = "list-group-item d-flex justify-content-between align-items-center gap-2";
+        const open = document.createElement("button");
+        open.type = "button";
+        open.className = "btn btn-link link-body-emphasis text-decoration-none text-start flex-grow-1 p-0";
+        open.addEventListener("click", () => isFolder ? enterFolder(note.fileId, note.fileName) : noteDownload(note.fileId, note.fileName));
+        const main = document.createElement("span");
+        main.className = "d-flex align-items-center gap-2";
+        const icon = document.createElement("img");
+        icon.src = isFolder ? "/folder.svg" : "/note.svg";
+        icon.alt = "";
+        icon.width = 20;
+        icon.height = 20;
+        const info = document.createElement("span");
+        const title = document.createElement("strong");
+        title.textContent = String(note.fileName || "\u672A\u547D\u540D");
+        const meta = document.createElement("small");
+        meta.className = "d-block text-muted";
+        meta.textContent = `\u521B\u5EFA\u65F6\u95F4\uFF1A${String(note.createTime || "\u672A\u77E5")}`;
+        info.append(title, meta);
+        main.append(icon, info);
+        open.append(main);
+        row.append(open);
+        const badge = document.createElement("span");
+        badge.className = `badge bg-${isFolder ? "secondary" : "primary"} rounded-pill flex-shrink-0`;
+        badge.textContent = isFolder ? "\u6587\u4EF6\u5939" : "\u7B14\u8BB0";
+        row.append(badge);
+        const isNote = ["1", "12"].includes(String(note.type));
+        const isShared = note.shared === true || note.shared === 1 || note.shared === "1";
+        if (isNote && !isShared) {
+            const recycle = document.createElement("button");
+            recycle.type = "button";
+            recycle.className = "btn btn-sm btn-outline-danger flex-shrink-0";
+            recycle.textContent = "\u79FB\u81F3\u56DE\u6536\u7AD9";
+            recycle.title = "\u79FB\u5165\u56DE\u6536\u7AD9\u540E\u53EF\u5728\u5B98\u65B9\u4E91\u7B14\u8BB0\u5BA2\u6237\u7AEF\u6062\u590D";
+            recycle.addEventListener("click", event => {
+                event.stopPropagation();
+                moveCloudNoteToRecycleBin(note);
+            });
+            row.append(recycle);
         }
-
-        const safeName = (note.fileName || '').replace(/'/g, "\\'").replace(/"/g, '&quot;');
-        item.innerHTML = `
-            <div class="d-flex align-items-center">
-                <img src="${iconPath}" alt="" style="width:20px;height:20px;margin-right:8px;">
-                <div>
-                    <strong>${note.fileName}</strong><br>
-                    <small class="text-muted">创建时间: ${note.createTime}</small>
-                </div>
-            </div>
-            <div class="d-flex align-items-center gap-2">
-                <span class="badge bg-${isFolder ? 'secondary' : 'primary'} rounded-pill">
-                    ${isFolder ? '文件夹' : '笔记'}
-                </span>
-            </div>
-        `;
-
-        container.appendChild(item);
-    });
+        container.append(row);
+    }
 }
 
-// ============ 进入文件夹 ============
+async function createCloudFolder() {
+    const name = window.prompt("\u65B0\u6587\u4EF6\u5939\u540D\u79F0\uFF08\u5728\u5F53\u524D\u76EE\u5F55\u521B\u5EFA\uFF09\uFF1A", "");
+    if (name === null) return;
+    const clean = name.trim();
+    if (!clean) return window.alert("\u6587\u4EF6\u5939\u540D\u79F0\u4E0D\u80FD\u4E3A\u7A7A\u3002");
+    const rows = window._cloudNoteNodes || [];
+    if (rows.some(note => String(note.type) === "0" && String(note.fileName || "").trim().toLocaleLowerCase() === clean.toLocaleLowerCase())) {
+        return window.alert("\u5F53\u524D\u76EE\u5F55\u5DF2\u6709\u540C\u540D\u6587\u4EF6\u5939\u3002");
+    }
+    if (!window.confirm(`\u5C06\u5728\u5F53\u524D\u76EE\u5F55\u65B0\u5EFA\u6587\u4EF6\u5939\u300C${clean}\u300D\u3002\u7EE7\u7EED\uFF1F`)) return;
+    try {
+        await window.cloudNoteActions.createFolder({ base: window.API_BASE_URL, token: localStorage.getItem("token"),
+            name: clean, parentId: String(window._cloudNoteParent || "0"), encrypt: window.aesEncrypt,
+            usedIds: new Set(rows.map(note => String(note.fileId || ""))) });
+        await loadNotes(window._cloudNoteParent || "0");
+        const found = (window._cloudNoteNodes || []).some(note => String(note.type) === "0"
+            && String(note.fileName || "").trim().toLocaleLowerCase() === clean.toLocaleLowerCase());
+        window.alert(found ? `\u6587\u4EF6\u5939\u300C${clean}\u300D\u5DF2\u521B\u5EFA\u3002`
+            : "\u521B\u5EFA\u8BF7\u6C42\u5DF2\u53D1\u9001\u4F46\u5217\u8868\u6682\u672A\u786E\u8BA4\uFF1B\u8BF7\u5148\u5237\u65B0\uFF0C\u4E0D\u8981\u91CD\u590D\u521B\u5EFA\u3002");
+    } catch (error) {
+        window.alert(`\u65B0\u5EFA\u6587\u4EF6\u5939\u5931\u8D25\uFF1A${error.message}`);
+    }
+}
+window.createCloudFolder = createCloudFolder;
+
+async function moveCloudNoteToRecycleBin(note) {
+    if (!note || !["1", "12"].includes(String(note.type)) || !note.fileId) return;
+    const name = String(note.fileName || "\u672A\u547D\u540D");
+    if (!window.confirm(`\u786E\u5B9A\u5C06\u7B14\u8BB0\u300C${name}\u300D\u79FB\u81F3\u4E91\u7B14\u8BB0\u56DE\u6536\u7AD9\u5417\uFF1F\u53EF\u5728\u5B98\u65B9\u5BA2\u6237\u7AEF\u6062\u590D\u3002`)) return;
+    try {
+        await window.cloudNoteActions.moveToRecycleBin({ base: window.API_BASE_URL, token: localStorage.getItem("token"),
+            ids: [String(note.fileId)], encrypt: window.aesEncrypt });
+        const parent = window._cloudNoteParent || "0";
+        await loadNotes(parent);
+        const stillVisible = (window._cloudNoteNodes || []).some(row => String(row.fileId) === String(note.fileId));
+        window.alert(stillVisible
+            ? "\u8BF7\u6C42\u5DF2\u63D0\u4EA4\uFF0C\u4F46\u5217\u8868\u4ECD\u663E\u793A\u8BE5\u7B14\u8BB0\uFF1B\u8BF7\u5237\u65B0\u5E76\u68C0\u67E5\u5B98\u65B9\u56DE\u6536\u7AD9\uFF0C\u4E0D\u8981\u91CD\u590D\u64CD\u4F5C\u3002"
+            : `\u7B14\u8BB0\u300C${name}\u300D\u5DF2\u79FB\u81F3\u56DE\u6536\u7AD9\u3002`);
+    } catch (error) {
+        window.alert(`\u79FB\u81F3\u56DE\u6536\u7AD9\u5931\u8D25\uFF1A${error.message}`);
+    }
+}
+window.moveCloudNoteToRecycleBin = moveCloudNoteToRecycleBin;
+
 function enterFolder(folderId, folderName) {
     breadcrumbStack.push({ id: folderId, name: folderName });
     updateBreadcrumb();

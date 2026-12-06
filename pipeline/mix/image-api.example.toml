@@ -1,4 +1,4 @@
 [image]
 api_key = ""
-base_url = "" # Defaults to the existing Kedaya image endpoint
-model = "" # Defaults to the existing image model
+base_url = "https://media.a6api.net/v1" # Defaults to the existing Kedaya image endpoint
+model = "gpt-image-2.6-flare" # Defaults to the existing image model

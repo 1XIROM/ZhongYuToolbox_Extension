@@ -1,0 +1,108 @@
+'use strict';
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { test } = require('node:test');
+const api = require('./task-center-api.js');
+
+function temp() { return fs.mkdtempSync(path.join(os.tmpdir(), 'mix-status-')); }
+function write(root, file, value) {
+    const target = path.join(root, file);
+    fs.mkdirSync(path.dirname(target), { recursive: true });
+    fs.writeFileSync(target, typeof value === 'string' ? value : JSON.stringify(value), 'utf8');
+}
+
+test('status merges ledgers and event logs, exposes only sanitized summary fields', () => {
+    const root = temp();
+    try {
+        const account = 'a'.repeat(64);
+        write(root, `state/${account}.json`, '\uFEFF' + JSON.stringify({
+            srcA: { route: 'codex', task_id: 'a'.repeat(20), title: '4.1 \u5b89\u5168\u6807\u9898', uploaded: false, api_key: 'never expose' },
+            srcB: { route: 'deepseek', task_id: 'b'.repeat(20), title: '5 \u9898\u76ee', uploaded: true }
+        }));
+        write(root, `logs/codex/${'a'.repeat(20)}.jsonl`, [
+            { time: '2026-12-05T01:00:00Z', stage: 'task', event: 'start' },
+            { time: '2026-12-05T01:00:03Z', stage: 'html_render', event: 'start' }
+        ].map(row => JSON.stringify(row)).join('\n'));
+        write(root, `logs/deepseek/${'b'.repeat(20)}.jsonl`, JSON.stringify({ time: '2026-12-05T01:01:00Z', stage: 'task', ok: true }));
+        const result = api.buildStatus(root, Date.parse('2026-12-05T01:02:00Z'));
+        assert.equal(result.counts.processing, 1);
+        assert.equal(result.counts.uploaded, 1);
+        const task = result.tasks.find(item => item.id === 'a'.repeat(20));
+        assert.equal(task.title, '4.1 \u5b89\u5168\u6807\u9898');
+        assert.equal(task.status, '\u5904\u7406\u4e2d');
+        assert.equal(task.stage, '\u6e32\u67d3 HTML');
+        assert.equal(JSON.stringify(result).includes('never expose'), false);
+        assert.equal(JSON.stringify(result).includes('srcA'), false);
+    } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});
+
+test('status recognizes a retry deadline and ignores unrelated or credential files', () => {
+    const root = temp();
+    try {
+        write(root, `state/${'f'.repeat(64)}-workbuddy.json`, { src: { route: 'codex', task_id: 'c'.repeat(20), uploaded: false } });
+        write(root, `logs/codex/${'c'.repeat(20)}.jsonl`, JSON.stringify({ stage: 'attempt', ok: false, error: 'CloudError', retry_at: 1890000000 }));
+        const result = api.buildStatus(root, Date.parse('2026-12-05T00:00:00Z'));
+        assert.equal(result.tasks.length, 1);
+        assert.equal(result.tasks[0].status, '等待重试');
+    } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});
+
+test('HTTP handler is loopback-only and GET-only', () => {
+    const root = temp();
+    function invoke(method, address) {
+        const headers = {};
+        let status, body;
+        const res = { setHeader(k, v) { headers[k] = v; }, writeHead(v, more) { status = v; Object.assign(headers, more || {}); }, end(v) { body = v; } };
+        const handled = api.handle({ url: '/api/task-center', method, socket: { remoteAddress: address } }, res, root);
+        return { handled, status, body, headers };
+    }
+    try {
+        assert.equal(invoke('GET', '127.0.0.1').status, 200);
+        assert.equal(invoke('GET', '192.168.1.4').status, 403);
+        assert.equal(invoke('POST', '127.0.0.1').status, 405);
+        assert.equal(invoke('GET', '127.0.0.1').headers['Cache-Control'], 'no-store');
+    } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});
+
+
+test('a fresh attempt clears stale retries and includes image/capture stages', () => {
+    const root = temp();
+    try {
+        const account = 'd'.repeat(64);
+        write(root, `state/${account}.json`, {
+            codexTask: { route: 'codex', task_id: 'd'.repeat(20), title: 'Codex image debug' },
+            shotTask: { route: 'screenshot', task_id: 'e'.repeat(20), title: 'Screenshot task' },
+            retryTask: { route: 'deepseek', task_id: 'f'.repeat(20), title: 'Retry task' }
+        });
+        write(root, `logs/codex-image/${'d'.repeat(20)}.jsonl`, JSON.stringify({
+            time: '2026-12-05T01:02:00Z', stage: 'image_generation', event: 'start'
+        }));
+        write(root, `logs/capture/${'e'.repeat(20)}.jsonl`, [
+            { time: '2026-12-05T01:00:00Z', stage: 'task', event: 'start' },
+            { time: '2026-12-05T01:00:01Z', stage: 'capture', event: 'start' }
+        ].map(row => JSON.stringify(row)).join('\n'));
+        write(root, `logs/screenshot/${'e'.repeat(20)}.jsonl`, [
+            { time: '2026-12-05T01:00:02Z', stage: 'task', event: 'start' },
+            { time: '2026-12-05T01:00:03Z', stage: 'cloud_upload', event: 'start' }
+        ].map(row => JSON.stringify(row)).join('\n'));
+        write(root, `logs/deepseek/${'f'.repeat(20)}.jsonl`, [
+            { stage: 'task', event: 'start' },
+            { stage: 'model', event: 'start' },
+            { stage: 'model', ok: false, error: 'temporary', retry_at: 1890000000 },
+            { stage: 'task', event: 'start' },
+            { stage: 'html_render', event: 'start' }
+        ].map(row => JSON.stringify(row)).join('\n'));
+        const result = api.buildStatus(root, Date.parse('2026-12-05T01:03:00Z'));
+        const image = result.tasks.find(item => item.id === 'd'.repeat(20));
+        const screenshot = result.tasks.find(item => item.id === 'e'.repeat(20));
+        const retry = result.tasks.find(item => item.id === 'f'.repeat(20));
+        assert.equal(image.stage, 'image_generation');
+        assert.equal(image.status, '\u5904\u7406\u4e2d');
+        assert.equal(screenshot.stage, '\u4e0a\u4f20\u4e91\u7b14\u8bb0');
+        assert.equal(screenshot.status, '\u5904\u7406\u4e2d');
+        assert.equal(retry.stage, '\u6e32\u67d3 HTML');
+        assert.equal(retry.status, '\u5904\u7406\u4e2d');
+    } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});

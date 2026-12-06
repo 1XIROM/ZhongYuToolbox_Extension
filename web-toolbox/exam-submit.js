@@ -76,52 +76,9 @@
         return stem;
     }
 
-    function choiceMode(flow) {
-        // qstType 是作答控件，type 是题库题型。兼容只有题库题型的响应。
-        if (isCode(flow.qstType, 2)) return 'checkbox';
-        if (isCode(flow.qstType, 0)) return 'radio';
-        if (flow.qstType == null || isCode(flow.qstType, 1) || isCode(flow.qstType, 3)) {
-            if (isCode(flow.type, 2)) return 'checkbox';
-            if (isCode(flow.type, 1) || isCode(flow.type, 3)) return 'radio';
-        }
-        return '';
-    }
-
-    function getParts(detail, draft) {
-        const answerList = Array.isArray(detail.answerList) ? detail.answerList : [];
-        const serverAnswers = new Map(answerList.filter(item => item).map(item => [item.uuid, item.examAnswers]));
-        const parts = new Map();
-        function visit(flow) {
-            if (!flow || typeof flow !== 'object') return unsupported();
-            if (Array.isArray(flow.subQuestions) && flow.subQuestions.length) {
-                flow.subQuestions.forEach(visit);
-                return;
-            }
-            const { uuid, options } = flow;
-            if (typeof uuid !== 'string' || !uuid.trim() || parts.has(uuid)) return unsupported();
-            const existing = serverAnswers.get(uuid) ?? [];
-            if (!Array.isArray(existing) || existing.some(value => typeof value !== 'string')) return unsupported();
-            const mode = choiceMode(flow);
-            const valid = mode && Array.isArray(options) && options.length >= 2
-                && new Set(options).size === options.length
-                && options.every(option => typeof option === 'string' && option.trim())
-                && existing.every(value => options.includes(value)) && (mode !== 'radio' || existing.length < 2);
-            // 混合测评仍可选择选项，其他作答按服务器原值保留。
-            const saved = valid ? options.filter(option => existing.includes(option)) : existing;
-            const selected = valid && draft.has(uuid) ? options.filter(option => draft.get(uuid).includes(option)) : saved;
-            parts.set(uuid, { uuid, options, mode: valid ? mode : '', saved,
-                selected: valid && mode === 'radio' ? selected.slice(0, 1) : selected,
-                number: flow.displayNumber || flow.number });
-        }
-        if (Array.isArray(detail.qstFlows)) detail.qstFlows.forEach(visit);
-        for (const [uuid, saved] of serverAnswers) {
-            if (!parts.has(uuid) && typeof uuid === 'string' && Array.isArray(saved)
-                && saved.length && saved.every(answer => typeof answer === 'string')) {
-                parts.set(uuid, { uuid, mode: '', saved, selected: saved });
-            }
-        }
-        return [...parts.values()];
-    }
+    const examSubmitCore = window.examSubmitCore;
+    if (!examSubmitCore) throw new Error('\u5728\u7ebf\u4f5c\u7b54\u7ec4\u4ef6\u672a\u52a0\u8f7d\uff0c\u8bf7\u5237\u65b0\u9875\u9762\u540e\u91cd\u8bd5\u3002');
+    const getParts = (detail, draft) => examSubmitCore.getParts(detail, draft);
 
     function setStatus(state, message, error = false) {
         state.status.textContent = message;
@@ -155,9 +112,9 @@
                 const input = element('input', 'form-check-input');
                 input.type = part.mode;
                 input.name = `exam-submit-${index}-${partIndex}`;
-                input.value = option;
-                input.checked = part.selected.includes(option);
-                optionLabel.append(input, element('span', 'form-check-label', option));
+                input.value = option.value;
+                input.checked = part.selected.includes(option.value);
+                optionLabel.append(input, element('span', 'form-check-label', option.display));
                 field.append(optionLabel);
                 inputs.push(input);
             }
@@ -235,15 +192,8 @@
         return questions;
     }
 
-    function changed(question) {
-        return question.parts.some(part => part.mode && (part.saved.length !== part.selected.length
-            || part.saved.some((value, index) => value !== part.selected[index])));
-    }
-
-    function payload(question) {
-        return { questionId: question.id, draft: question.serverDraft,
-            answers: question.parts.map(part => ({ uuid: part.uuid, answers: part.selected })) };
-    }
+    const changed = question => examSubmitCore.changed(question);
+    const payload = question => examSubmitCore.payload(question);
 
     function markSaved(question) {
         question.parts.forEach(part => { part.saved = part.selected.slice(); });

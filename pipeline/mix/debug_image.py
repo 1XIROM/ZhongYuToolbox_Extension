@@ -80,18 +80,3 @@ def generate(model, prompt):
             raise CloudError("Kedaya response did not contain a valid base64 image") from None
         event.update(width=image.width, height=image.height, usage=usage)
         return image, usage
-
-
-def annotate(image, task):
-    from PIL import Image, ImageDraw, ImageFont
-
-    label = f"Kedaya image generated | task {task}"
-    size = max(12, min(24, image.width // 45))
-    try:
-        font = ImageFont.truetype("arial.ttf", size)
-    except OSError:
-        font = ImageFont.load_default()
-    output = Image.new("RGB", (image.width, image.height + size * 3), "white")
-    output.paste(image)
-    ImageDraw.Draw(output).text((size, image.height + size), label, font=font, fill="#253243")
-    return output
