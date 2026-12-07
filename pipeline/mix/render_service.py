@@ -13,6 +13,7 @@ import threading
 
 from cloudnotes import CloudError
 import task_log
+import task_deadline
 
 
 class Renderer:
@@ -47,10 +48,13 @@ class Renderer:
                                              creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
                 result = queue.Queue()
                 threading.Thread(target=lambda: result.put(self.proc.stdout.readline()), daemon=True).start()
-                port = int(result.get(timeout=10))
+                port = int(result.get(timeout=task_deadline.remaining(10)))
                 if not 0 < port < 65536:
                     raise ValueError
                 self.settings = {"MIX_RENDER_PORT": str(port), "MIX_RENDER_TOKEN": token}
+            except task_deadline.Expired:
+                self.close()
+                raise
             except (OSError, ValueError, queue.Empty):
                 self.close()
                 raise CloudError("Could not start private Chromium renderer") from None
@@ -77,8 +81,13 @@ class PdfJobs:
         self.worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="mix-pdf")
         self.convert = convert
         self.pending = {}
+        self.pending_lock = threading.Lock()
 
     def ready(self, html, pdf):
+        with self.pending_lock:
+            return self._ready(html, pdf)
+
+    def _ready(self, html, pdf):
         future = self.pending.get(pdf)
         if future:
             if not future.done():
@@ -88,13 +97,14 @@ class PdfJobs:
             return True
         if pdf.is_file():
             return True
-        if len(self.pending) >= 2:
+        if sum(not future.done() for future in self.pending.values()) >= 2:
             return False
         deadline = time.monotonic() + 120
         task_log.write("pdf_queue", event="start")
 
         def render():
             with task_log.step("pdf", queue_ms=round((time.monotonic() - (deadline - 120)) * 1000)):
+                task_deadline.remaining()
                 if time.monotonic() > deadline:
                     task_log.write("pdf_queue", ok=False, diagnostic="queue_timeout")
                     raise CloudError("PDF queue timeout")
@@ -103,6 +113,12 @@ class PdfJobs:
 
         self.pending[pdf] = self.worker.submit(contextvars.copy_context().run, render)
         return False
+
+    def discard(self, pdf):
+        with self.pending_lock:
+            future = self.pending.pop(pdf, None)
+        if future:
+            future.cancel()
 
     def close(self):
         self.worker.shutdown(wait=True, cancel_futures=True)

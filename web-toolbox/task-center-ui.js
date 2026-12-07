@@ -28,7 +28,7 @@
         for (const [id, key, label] of [
             ['tcTotal', 'total', '\u4EFB\u52A1'], ['tcActive', 'processing', '\u5904\u7406\u4E2D'],
             ['tcWaiting', 'waiting', '\u5F85\u91CD\u8BD5'], ['tcFailed', 'failed', '\u5931\u8D25'],
-            ['tcUploaded', 'uploaded', '\u5DF2\u56DE\u4F20'], ['tcQueued', 'queued', '\u5F85\u5904\u7406']
+            ['tcSkipped', 'skipped', '\u5DF2\u8DF3\u8FC7'], ['tcUploaded', 'uploaded', '\u5DF2\u56DE\u4F20'], ['tcQueued', 'queued', '\u5F85\u5904\u7406']
         ]) {
             const el = byId(id);
             if (el) el.textContent = `${label} ${Number(counts[key] || 0)}`;
@@ -40,7 +40,7 @@
         if (!rows.length) {
             const tr = document.createElement('tr');
             const td = document.createElement('td');
-            td.colSpan = 7;
+            td.colSpan = 8;
             td.className = 'text-center text-muted py-3';
             td.textContent = '\u5F53\u524D\u7B5B\u9009\u6761\u4EF6\u4E0B\u6CA1\u6709\u4EFB\u52A1\u8BB0\u5F55\u3002\u65B0\u4EFB\u52A1\u9700\u7B49\u6D41\u6C34\u7EBF\u626B\u63CF\u5E76\u5F00\u59CB\u5904\u7406\u540E\u624D\u4F1A\u51FA\u73B0\u3002';
             tr.append(td); body.append(tr); return;
@@ -55,8 +55,37 @@
                 td.textContent = String(value ?? '');
                 tr.append(td);
             }
+            const actions = document.createElement('td');
+            if (!row.manuallyFailed && !['已回传', '处理中'].includes(row.status)) {
+                const button = document.createElement('button');
+                button.type = 'button';
+                button.className = 'btn btn-sm btn-outline-danger text-nowrap';
+                button.textContent = '标记失败';
+                button.addEventListener('click', () => markFailed(row, button));
+                actions.append(button);
+            }
+            tr.append(actions);
             body.append(tr);
         }
+    }
+
+    async function markFailed(row, button) {
+        if (!window.confirm(`将「${row.title}」标记失败并停止自动重试？`)) return;
+        button.disabled = true;
+        try {
+            const query = new URLSearchParams({ route: row.route, id: row.id });
+            const response = await fetch(`/api/task-center/mark-failed?${query}`, {
+                method: 'POST', headers: { 'X-Task-Center-Action': 'mark-failed' }
+            });
+            const data = await response.json();
+            if (!response.ok) throw new Error(data.error || `HTTP ${response.status}`);
+            lastData = data;
+            render(data);
+        } catch (error) {
+            const message = byId('taskCenterMessage');
+            message.textContent = `标记失败未成功：${error.message}`;
+            message.className = 'small text-danger';
+        } finally { button.disabled = false; }
     }
 
     async function requestCloudSnapshot() {

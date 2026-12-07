@@ -16,6 +16,7 @@ import unicodedata
 
 from cloudnotes import CloudError
 import task_log
+from task_center import manually_failed
 
 
 def desktop_adapter(root):
@@ -273,7 +274,7 @@ def dispatcher(root, state, account, load, save, *, retry=False, selected=None):
                 save(delivery_file, entries)
                 next_notice = 0
                 path.unlink(missing_ok=True)
-        ready = [path for path in ready if path.exists()]
+        ready = [path for path in ready if path.exists() and not manually_failed(root, "workbuddy", path.stem)]
         if not ready:
             return
         active = next((path for path in ready if path.stem in entries), None)

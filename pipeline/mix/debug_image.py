@@ -9,6 +9,7 @@ from urllib.request import Request, build_opener
 
 from cloudnotes import CloudError, NoRedirect, proxy_handler
 import task_log
+import task_deadline
 import model_config
 
 MARKER = "[生图调试]"
@@ -37,13 +38,13 @@ def api(endpoint, *, payload=None, timeout=180):
                        method="POST" if body else "GET", credential_source=source) as event:
         try:
             req = Request(base + endpoint, body, headers)
-            with build_opener(proxy_handler("MIX_MODEL_PROXY"), NoRedirect()).open(req, timeout=timeout) as response:
+            with build_opener(proxy_handler("MIX_MODEL_PROXY"), NoRedirect()).open(req, timeout=task_deadline.remaining(timeout)) as response:
                 event.update(status=response.status, request_id=task_log.request_id(response.headers))
-                raw = response.read(LIMIT + 1)
+                raw = task_deadline.read(response, LIMIT + 1)
         except HTTPError as exc:
             code = None
             try:
-                error = json.loads(exc.read(8192)).get("error", {})
+                error = json.loads(task_deadline.read(exc, 8192)).get("error", {})
                 code = task_log.identifier(error.get("code")) or task_log.identifier(error.get("type"))
             except (ValueError, OSError, AttributeError):
                 pass
@@ -52,6 +53,7 @@ def api(endpoint, *, payload=None, timeout=180):
             error.error_code = code
             raise error from None
         except (URLError, OSError):
+            task_deadline.remaining()
             raise CloudError(f"Kedaya {endpoint}: network error or timeout") from None
         if len(raw) > LIMIT:
             raise CloudError("Kedaya response exceeds the size limit")
@@ -76,7 +78,11 @@ def generate(model, prompt):
                 image = source.convert("RGB")
             usage = {k: v for k, v in (reply.get("usage") or {}).items()
                      if k in {"input_tokens", "output_tokens", "total_tokens"} and type(v) is int}
-        except (AttributeError, KeyError, IndexError, TypeError, ValueError, OSError, binascii.Error):
+        except (AttributeError, KeyError, IndexError, TypeError, ValueError, OSError, binascii.Error) as exc:
+            data = reply.get("data") if isinstance(reply, dict) else None
+            item = data[0] if isinstance(data, list) and data and isinstance(data[0], dict) else {}
+            event.update(diagnostic="invalid_image_response", response_error=type(exc).__name__,
+                         has_base64=isinstance(item.get("b64_json"), str), has_url=isinstance(item.get("url"), str))
             raise CloudError("Kedaya response did not contain a valid base64 image") from None
         event.update(width=image.width, height=image.height, usage=usage)
         return image, usage

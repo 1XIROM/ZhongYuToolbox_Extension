@@ -36,13 +36,34 @@ function tailRows(file, maxBytes = 1 << 20) {
 
 function stageName(value) { return STAGES[value] || (typeof value === 'string' ? value.slice(0, 32) : '处理中'); }
 
-function buildStatus(root, now = Date.now()) {
+function failurePath(root, route, id) {
+    return path.join(root, 'state', 'manual-failures', `${route}-${id.toLowerCase()}`);
+}
+
+function markFailed(root, rows) {
+    if (!rows.length) return 0;
+    fs.mkdirSync(path.join(root, 'state', 'manual-failures'), { recursive: true });
+    let count = 0;
+    for (const { route, id } of rows) {
+        if (!ROUTES.has(route) || !/^[a-f0-9]{12,32}$/i.test(id)) continue;
+        try {
+            fs.writeFileSync(failurePath(root, route, id), '', { flag: 'wx' });
+            count++;
+        } catch (error) {
+            if (error.code !== 'EEXIST') throw error;
+        }
+    }
+    return count;
+}
+
+function buildStatus(root, now = Date.now(), limit = 200) {
     const byTask = new Map();
     const stateDir = path.join(root, 'state');
     let ledgers = [];
     try {
         ledgers = fs.readdirSync(stateDir).filter(name => /^[a-f0-9]{64}\.json$/i.test(name));
     } catch {}
+    const linkedImages = new Set();
     for (const name of ledgers) {
         const ledger = readJson(path.join(stateDir, name));
         if (!ledger || typeof ledger !== 'object' || Array.isArray(ledger)) continue;
@@ -52,9 +73,16 @@ function buildStatus(root, now = Date.now()) {
             const derived = source ? crypto.createHash('sha256').update(JSON.stringify([name.slice(0, -5), source]).replace(',', ', ')).digest('hex').slice(0, 20) : '';
             const id = typeof entry.task_id === 'string' && /^[a-f0-9]{12,32}$/i.test(entry.task_id) ? entry.task_id : derived;
             if (!id) continue;
+            const imageResults = entry.image_results || {};
+            const results = Object.values(imageResults);
+            const imageUploaded = entry.image_version ? imageResults[entry.image_version]?.uploaded === true
+                : results.length > 0 && results.every(result => result?.uploaded === true);
+            for (const result of results) {
+                if (typeof result?.answer === 'string') linkedImages.add(result.answer.slice(1, 17));
+            }
             byTask.set(`${entry.route}:${id}`, {
                 id, route: entry.route, title: String(entry.title || id).replace(/[\r\n\u0000-\u001f]/g, ' ').slice(0, 100),
-                uploaded: entry.uploaded === true, created: Number(entry.created) || 0
+                uploaded: entry.uploaded === true || imageUploaded, timedOut: entry.timed_out, created: Number(entry.created) || 0
             });
         }
     }
@@ -68,7 +96,7 @@ function buildStatus(root, now = Date.now()) {
                 const id = String(entry?.answer || '').slice(1, 13);
                 if (!/^[a-f0-9]{12}$/i.test(id)) continue;
                 byTask.set(`screenshot:${id}`, { id, route: 'screenshot', title: String(entry.title || '\u622A\u5C4F').slice(0, 100),
-                    uploaded: entry.uploaded === true, created: Number(entry.created) || 0 });
+                    uploaded: entry.uploaded === true, timedOut: entry.timed_out, created: Number(entry.created) || 0 });
             }
         }
     }
@@ -100,6 +128,7 @@ function buildStatus(root, now = Date.now()) {
         for (const file of files) {
             const { name } = file;
             const id = name.slice(0, -6);
+            if (file.dir === 'codex-image' && linkedImages.has(id)) continue;
             const key = `${route}:${id}`;
             const events = tailRows(path.join(logsDir, file.dir, name));
             const row = byTask.get(key) || { id, route, title: id, uploaded: false, created: 0 };
@@ -133,17 +162,39 @@ function buildStatus(root, now = Date.now()) {
             byTask.set(key, row);
         }
     }
-    const tasks = [...byTask.values()].sort((a, b) => String(b.updatedAt).localeCompare(String(a.updatedAt))).slice(0, 200);
-    const counts = { total: tasks.length, processing: 0, waiting: 0, failed: 0, uploaded: 0, queued: 0 };
+    for (const row of byTask.values()) {
+        if (row.uploaded) {
+            row.stage = stageName('cloud_readback');
+            row.status = '已回传';
+            row.retryAt = null;
+            row.error = '';
+        } else if (fs.existsSync(failurePath(root, row.route, row.id))) {
+            row.status = '失败';
+            row.retryAt = null;
+            row.error = '手动标记失败';
+            row.manuallyFailed = true;
+        } else if (row.timedOut) {
+            row.status = '已跳过（超时）';
+            row.stage = stageName(row.timedOut.stage || '');
+            row.retryAt = null;
+            row.error = 'TaskTimeout';
+        } else if (!row.status) {
+            row.status = '待处理';
+        }
+    }
+    const tasks = [...byTask.values()].sort((a, b) => String(b.updatedAt).localeCompare(String(a.updatedAt))).slice(0, limit);
+    const counts = { total: tasks.length, processing: 0, waiting: 0, failed: 0, uploaded: 0, queued: 0, skipped: 0 };
     for (const task of tasks) {
         if (task.status === '处理中') counts.processing++;
         else if (task.status === '等待重试') counts.waiting++;
         else if (task.status === '失败') counts.failed++;
+        else if (task.status === '已跳过（超时）') counts.skipped++;
         else if (task.status === '已回传') counts.uploaded++;
         else counts.queued++;
         task.routeName = ROUTE_NAMES[task.route];
         delete task.uploaded;
         delete task.created;
+        delete task.timedOut;
     }
     return { updatedAt: new Date(now).toISOString(), counts, tasks };
 }
@@ -154,11 +205,13 @@ function isLoopback(address) {
 
 function handle(req, res, root) {
     const url = new URL(req.url || '/', 'http://127.0.0.1');
-    if (url.pathname !== '/api/task-center') return false;
+    const mark = url.pathname === '/api/task-center/mark-failed';
+    if (!mark && url.pathname !== '/api/task-center') return false;
     res.setHeader('Content-Type', 'application/json; charset=utf-8');
     res.setHeader('Cache-Control', 'no-store');
-    if (req.method !== 'GET') {
-        res.writeHead(405, { Allow: 'GET' });
+    const method = mark ? 'POST' : 'GET';
+    if (req.method !== method) {
+        res.writeHead(405, { Allow: method });
         res.end(JSON.stringify({ error: 'method_not_allowed' }));
         return true;
     }
@@ -167,7 +220,26 @@ function handle(req, res, root) {
         res.end(JSON.stringify({ error: 'loopback_only' }));
         return true;
     }
+    if (mark) {
+        const host = req.headers.host || '';
+        if (!/^(?:localhost|127\.0\.0\.1|\[::1\])(?::[0-9]+)?$/i.test(host)
+            || req.headers.origin !== `http://${host}` || req.headers['x-task-center-action'] !== 'mark-failed') {
+            res.writeHead(403);
+            res.end(JSON.stringify({ error: 'same_origin_required' }));
+            return true;
+        }
+    }
     try {
+        if (mark) {
+            const row = buildStatus(root, Date.now(), Infinity).tasks.find(task =>
+                task.route === url.searchParams.get('route') && task.id === url.searchParams.get('id'));
+            if (!row || row.status === '已回传' || row.status === '处理中') {
+                res.writeHead(409);
+                res.end(JSON.stringify({ error: '任务当前无法标记失败，请刷新列表' }));
+                return true;
+            }
+            markFailed(root, [row]);
+        }
         const payload = JSON.stringify(buildStatus(root));
         res.writeHead(200);
         res.end(payload);
@@ -178,4 +250,4 @@ function handle(req, res, root) {
     return true;
 }
 
-module.exports = { buildStatus, handle, isLoopback };
+module.exports = { buildStatus, handle, isLoopback, markFailed };

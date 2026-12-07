@@ -63,6 +63,32 @@ def _events(root, route, task_id):
     return rows[-500:]
 
 
+def image_uploaded(entry):
+    results = entry.get("image_results", {})
+    version = entry.get("image_version")
+    if version:
+        return results.get(version, {}).get("uploaded") is True
+    return bool(results) and all(result.get("uploaded") is True for result in results.values())
+
+
+def manually_failed(root, route, task_id):
+    if route not in ROUTES or not re.fullmatch(r"[a-f0-9]{12,32}", task_id, re.I):
+        return False
+    return (Path(root) / "state" / "manual-failures" / f"{route}-{task_id.lower()}").is_file()
+
+
+def visible_report_tasks(root, tasks):
+    return [task for task in tasks if not manually_failed(root, task["route"], task["id"])]
+
+
+def report_counts(tasks):
+    counts = dict(total=len(tasks), processing=0, waiting=0, failed=0, uploaded=0, queued=0, skipped=0)
+    for task in tasks:
+        counts[{"处理中": "processing", "等待重试": "waiting", "失败": "failed",
+                "已回传": "uploaded", "待处理": "queued", "已跳过（超时）": "skipped"}[task["status"]]] += 1
+    return counts
+
+
 def snapshot(root, account, now=None):
     root = Path(root)
     now = time.time() if now is None else float(now)
@@ -111,9 +137,14 @@ def snapshot(root, account, now=None):
         stage = next((name for name in reversed(list(pending)) if name != "task"), "")
         if not stage and "task" in pending:
             stage = "task"
-        uploaded = entry.get("uploaded") is True
+        uploaded = entry.get("uploaded") is True or image_uploaded(entry)
+        timeout = entry.get("timed_out")
         if uploaded:
             status = "已回传"
+        elif timeout:
+            status = "已跳过（超时）"
+            stage = timeout.get("stage", "")
+            error, retry_at = "TaskTimeout", 0
         elif retry_at > now:
             status = "等待重试"
         elif stage:
@@ -161,6 +192,9 @@ def snapshot(root, account, now=None):
                 if not stage and "task" in pending: stage = "task"
                 uploaded = entry.get("uploaded") is True
                 status = "已回传" if uploaded else "等待重试" if retry_at > now else "处理中" if stage else "失败" if error else "待处理"
+                if not uploaded and entry.get("timed_out"):
+                    status, error, retry_at = "已跳过（超时）", "TaskTimeout", 0
+                    stage = entry["timed_out"].get("stage", "")
                 tasks.append({"id": task_id, "route": "screenshot", "route_name": ROUTES["screenshot"],
                               "title": str(entry.get("title") or "截屏")[:100], "status": status,
                               "stage": STAGES.get(stage, stage[:32]) if stage else "", "updated_at": updated,
@@ -184,11 +218,8 @@ def snapshot(root, account, now=None):
                           "stage": "云端状态报告", "updated_at": "", "retry_at": retry_at if retry_at > now else None,
                           "error": ""})
     tasks.sort(key=lambda row: row["updated_at"], reverse=True)
-    tasks = tasks[:20]
-    counts = {"total": len(tasks), "processing": 0, "waiting": 0, "failed": 0, "uploaded": 0, "queued": 0}
-    for task in tasks:
-        counts[{"处理中": "processing", "等待重试": "waiting", "失败": "failed",
-                "已回传": "uploaded", "待处理": "queued"}[task["status"]]] += 1
+    tasks = visible_report_tasks(root, tasks)[:20]
+    counts = report_counts(tasks)
     stamp = dt.datetime.fromtimestamp(now).astimezone().strftime("%Y-%m-%d %H:%M:%S %Z")
     return {"generated_at": stamp, "counts": counts, "tasks": tasks}
 
@@ -196,7 +227,7 @@ def snapshot(root, account, now=None):
 def report_html(data):
     counts = data["counts"]
     summary = (f"任务 {counts['total']} 条；处理中 {counts['processing']} 条；等待重试 {counts['waiting']} 条；"
-               f"失败 {counts['failed']} 条；已回传 {counts['uploaded']} 条；排队 {counts['queued']} 条。")
+               f"失败 {counts['failed']} 条；已跳过 {counts.get('skipped', 0)} 条；已回传 {counts['uploaded']} 条；排队 {counts['queued']} 条。")
     rows = []
     for item in data["tasks"]:
         title = html.escape(item["title"])
@@ -300,6 +331,8 @@ def process_requests(client, notes, account, root, *, render_pdf, upload_pdf, ve
             entry["snapshot"] = snapshot(root, account, stamp)
         fid = entry["answer"]
         suffix = fid[1:13]
+        if manually_failed(root, "task-center", suffix):
+            continue
         html_path = root / "output" / "task-center" / (fid + ".html")
         pdf_path = html_path.with_suffix(".pdf")
         html_path.parent.mkdir(parents=True, exist_ok=True)
@@ -317,6 +350,12 @@ def process_requests(client, notes, account, root, *, render_pdf, upload_pdf, ve
                             raise ValueError("task-center result exists outside the expected folder")
                         verify(client, fid, read_bytes=True)
                     else:
+                        data = entry["snapshot"]
+                        visible = visible_report_tasks(root, data["tasks"])
+                        if len(visible) != len(data["tasks"]):
+                            pdf_path.unlink(missing_ok=True)
+                            data.update(tasks=visible, counts=report_counts(visible))
+                            _save(book_path, book)
                         if not pdf_path.is_file():
                             stage = "report_html"
                             # A failed attempt may have cached HTML from an older report template.

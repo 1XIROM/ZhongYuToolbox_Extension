@@ -1330,18 +1330,18 @@
                         <select id="taskCenterFilter" class="form-select form-select-sm" aria-label="&#x4EFB;&#x52A1;&#x72B6;&#x6001;&#x7B5B;&#x9009;">
                             <option value="all">&#x5168;&#x90E8;&#x72B6;&#x6001;</option><option>&#x5904;&#x7406;&#x4E2D;</option>
                             <option>&#x7B49;&#x5F85;&#x91CD;&#x8BD5;</option><option>&#x5931;&#x8D25;</option><option>&#x5DF2;&#x56DE;&#x4F20;</option><option>&#x5F85;&#x5904;&#x7406;</option>
-                        </select><button class="btn btn-sm btn-outline-primary" onclick="window.taskCenter.refresh()">&#x5237;&#x65B0;</button>
+                        <option>&#x5DF2;&#x8DF3;&#x8FC7;&#xFF08;&#x8D85;&#x65F6;&#xFF09;</option></select><button class="btn btn-sm btn-outline-primary" onclick="window.taskCenter.refresh()">&#x5237;&#x65B0;</button>
                     </div>
                 </div>
                 <div class="d-flex flex-wrap gap-2 mb-3" aria-live="polite">
                     <span id="tcTotal" class="badge bg-secondary">&#x4EFB;&#x52A1; 0</span><span id="tcActive" class="badge bg-primary">&#x5904;&#x7406;&#x4E2D; 0</span>
                     <span id="tcWaiting" class="badge bg-warning text-dark">&#x5F85;&#x91CD;&#x8BD5; 0</span><span id="tcFailed" class="badge bg-danger">&#x5931;&#x8D25; 0</span>
-                    <span id="tcUploaded" class="badge bg-success">&#x5DF2;&#x56DE;&#x4F20; 0</span><span id="tcQueued" class="badge bg-info text-dark">&#x5F85;&#x5904;&#x7406; 0</span>
+                    <span id="tcSkipped" class="badge bg-secondary">&#x5DF2;&#x8DF3;&#x8FC7; 0</span><span id="tcUploaded" class="badge bg-success">&#x5DF2;&#x56DE;&#x4F20; 0</span><span id="tcQueued" class="badge bg-info text-dark">&#x5F85;&#x5904;&#x7406; 0</span>
                 </div>
-                <div class="alert alert-info py-2 small">&#x8FD9;&#x662F;&#x672C;&#x673A;&#x53EA;&#x8BFB;&#x72B6;&#x6001;&#x9875;&#xFF0C;&#x6BCF; 10 &#x79D2;&#x5237;&#x65B0;&#x3002;&#x4EFB;&#x52A1;&#x6062;&#x590D;&#x4ECD;&#x4F7F;&#x7528;&#x6DF7;&#x5408;&#x7248;&#x7684; R &#x83DC;&#x5355;&#x3002;</div>
+                <div class="alert alert-info py-2 small">本地任务状态每 10 秒刷新。手动标记失败会停止自动重试，并从之后的云端状态报告中隐藏。</div>
                 <div class="table-responsive"><table class="table table-sm table-striped align-middle">
-                    <thead><tr><th>&#x7EBF;&#x8DEF;</th><th>&#x4EFB;&#x52A1;</th><th>&#x72B6;&#x6001;</th><th>&#x9636;&#x6BB5;</th><th>&#x6700;&#x8FD1;&#x66F4;&#x65B0;</th><th>&#x4E0B;&#x6B21;&#x91CD;&#x8BD5;</th><th>&#x9519;&#x8BEF;</th></tr></thead>
-                    <tbody id="taskCenterRows"><tr><td colspan="7" class="text-center text-muted">&#x6682;&#x65E0;&#x672C;&#x5730;&#x4EFB;&#x52A1;&#x8BB0;&#x5F55;</td></tr></tbody>
+                    <thead><tr><th>&#x7EBF;&#x8DEF;</th><th>&#x4EFB;&#x52A1;</th><th>&#x72B6;&#x6001;</th><th>&#x9636;&#x6BB5;</th><th>&#x6700;&#x8FD1;&#x66F4;&#x65B0;</th><th>&#x4E0B;&#x6B21;&#x91CD;&#x8BD5;</th><th>&#x9519;&#x8BEF;</th><th>操作</th></tr></thead>
+                    <tbody id="taskCenterRows"><tr><td colspan="8" class="text-center text-muted">&#x6682;&#x65E0;&#x672C;&#x5730;&#x4EFB;&#x52A1;&#x8BB0;&#x5F55;</td></tr></tbody>
                 </table></div>
                 <hr><h5>&#x5982;&#x4F55;&#x5728;&#x4E91;&#x7B14;&#x8BB0;&#x4E2D;&#x67E5;&#x72B6;&#x6001;</h5>
                 <ol class="small"><li>&#x5728;&#x4E91;&#x7B14;&#x8BB0;&#x6839;&#x76EE;&#x5F55;&#x5EFA;&#x4E00;&#x4E2A;&#x79C1;&#x6709;&#x6587;&#x4EF6;&#x5939;&#x300C;&#x4EFB;&#x52A1;&#x4E2D;&#x5FC3;&#x300D;&#xFF08;&#x4E0B;&#x65B9;&#x53EF;&#x7528;&#x201C;&#x4E91;&#x7B14;&#x8BB0;&#x201D;&#x9875;&#x9762;&#x65B0;&#x5EFA;&#xFF09;&#x3002;</li>
@@ -1779,7 +1779,7 @@
 
     <script src="cloudnote-actions.js?v=2"></script>
     <script src="index.js?v=30"></script>
-    <script src="task-center-ui.js?v=3"></script>
+    <script src="task-center-ui.js?v=4"></script>
     <script src="pdf-upload.js?v=15"></script>
     <script src="linspirer.js?v=2"></script>
     <script src="batch_pick.js?v=7"></script>

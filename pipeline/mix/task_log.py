@@ -7,6 +7,8 @@ import json
 import re
 import time
 
+import task_deadline
+
 active = contextvars.ContextVar("cloud_task_log", default=None)
 run_id = None
 
@@ -51,6 +53,10 @@ def step(stage, **fields):
     try:
         yield fields
     except Exception as exc:
+        if not getattr(exc, "task_stage", ""):
+            exc.task_stage = stage
+        if isinstance(exc, task_deadline.Expired) and not exc.stage:
+            exc.stage = stage
         fields.update(error=type(exc).__name__)
         for name in ("status", "request_id", "error_code"):
             value = getattr(exc, name, None)

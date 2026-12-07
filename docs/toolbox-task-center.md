@@ -1,35 +1,37 @@
-# Toolbox cloud-note actions, online answers, and task status
+# Toolbox 云笔记操作、在线作答与任务中心指南
 
-## Cloud-note folder and recycle actions
+## 新建文件夹与移至回收站
 
-- The cloud-note directory view creates a folder inside the current directory. It rejects blank/oversized names and an existing same-name folder.
-- A private note row has a per-note "Move to recycle bin" action. It names the selected note and asks for confirmation. The first version sends one note ID only; shared notes, folders, and bulk actions are excluded.
-- The request uses the school Notes API `MoveToRecycleBin` endpoint with a one-element ID list, consistent with the packaged client contract. Whether a recycled item can be restored depends on the school's client/API behavior.
+- 在云笔记目录页可在当前目录下新建文件夹。文件夹名称不能为空、不能超过长度限制，也不能与当前目录下已有的文件夹同名。
+- 私有笔记的操作栏提供「移至回收站」。确认框会显示选中的笔记名称，每次操作只处理一条私有笔记。共享笔记和文件夹不提供此操作。
+- 移至回收站时，Toolbox 调用学校 Notes API 的 `MoveToRecycleBin` 接口，并传入单条笔记的 ID。能否恢复取决于学校客户端和接口的支持情况。
 
-## New-assessment choice answers
+## 新测评在线作答
 
-Single-choice answers use radio inputs; multiple-choice answers use checkboxes. The page loads saved values and preserves existing non-choice answers. It refuses ambiguous option mappings rather than inventing a submission code. The final submit action still requires an explicit confirmation and writes to the platform's formal assessment record.
+单选题使用单选按钮，多选题使用复选框。页面会加载已保存的选项，并保留已有的非选择题答案。遇到无法准确识别的选项对应关系时，页面会阻止提交。正式交卷需要手动确认，确认后平台会写入正式测评记录。
 
-Automated tests use synthetic DTOs to cover option identifiers, groups, blank multiple-choice answers, preservation of handwritten answers, and the manual-submit payload. No real assessment is submitted by these tests.
+自动化测试使用模拟数据验证选项标识、选项分组、多选题留空、手写答案保留，以及手动确认后的提交数据。测试不会提交真实测评。
 
-## Local and cloud task status
+## 本地任务中心
 
-Open the Toolbox through its local HTTP service and select the `本地任务中心` tab. While that view is active, it refreshes `GET /api/task-center` every 10 seconds. The service listens on `127.0.0.1`; the endpoint is read-only, accepts GET only, and returns task summaries rather than note contents or credentials.
+通过 Toolbox 本地 HTTP 服务打开页面，然后选择「本地任务中心」。页面处于打开状态时，每 10 秒通过 `GET /api/task-center` 刷新一次。服务监听 `127.0.0.1`，查询接口只返回任务摘要。
 
-The published server defaults to the repository's `pipeline/mix` directory. Before starting the server, set `MIX_PIPELINE_ROOT` if the mix pipeline is stored elsewhere.
+在任务行的「操作」列选择「标记失败」并确认，可停止该任务的自动重试。任务仍显示在本地「失败」列表中，后续云端状态报告的列表和计数都会排除它。正在处理或已回传的任务不提供此操作。已经回传的状态报告保留原样。
 
-The status view may display only an exception category such as `CloudError`. Check the launcher console and task log for the failing step. A Codex image row can show the image log ID. For recovery, enter the source task ID shown by launcher menu `R`.
+发布版的本地服务默认读取仓库里的 `pipeline/mix`。如果混合版放在其他目录，请在启动服务前将 `MIX_PIPELINE_ROOT` 设为实际目录。
 
-To see a snapshot in the cloud-note app:
+如果任务只显示 `CloudError` 等错误类型，可查看批处理控制台和任务日志，定位失败的环节。部分 Codex 生图任务会显示对应的生图日志编号。需要恢复任务时，请使用批处理菜单 `R` 所列出的原任务编号。
 
-1. Create one private root folder named `任务中心`.
-2. Start mix monitoring with cloud upload enabled. The first scan records the notes already in the folder.
-3. Add a private note with any title directly to that folder. The next scan generates a timestamped status report and returns it to the same folder.
-4. Each source note ID triggers one report. The monitor skips its own reports, and retries reuse the same result ID and cached local PDF.
+## 在云笔记 APP 中查看任务状态
 
-## Regression commands
+1. 在云笔记根目录创建唯一的私有文件夹「任务中心」。
+2. 启动混合版监测并启用云端回传。首次扫描会记录文件夹里已有的笔记。
+3. 直接在「任务中心」文件夹中新增一条任意标题的私有笔记。下一次扫描会生成带时间的任务状态报告，并回传到同一文件夹。
+4. 每个请求笔记 ID 只触发一份报告。监测会跳过自己生成的报告，重试时沿用同一个结果 ID。如果待回传的快照中有后来被手动标记失败的任务，程序会先移除对应记录，再重新生成 PDF。
 
-Run from the published repository root in PowerShell:
+## 回归测试
+
+在发布版仓库根目录打开 PowerShell，运行以下命令。
 
 ```powershell
 node --test web-toolbox/test-cloudnote-actions.cjs web-toolbox/test-exam-submit-core.cjs web-toolbox/test-task-center-api.cjs
@@ -37,4 +39,4 @@ $env:PYTHONPATH = (Resolve-Path 'pipeline/tools/answer-pipeline/src').Path
 pipeline/mix/.venv/Scripts/python.exe -m unittest discover -s pipeline/mix -p 'test_*.py'
 ```
 
-Automated regression tests use mock APIs, temporary ledgers, and synthetic task logs; they do not recycle real notes, create real cloud requests, or submit an assessment. The local status page was smoke-tested against the local service. A separate live recycle-bin acceptance test used only temporary private notes created for testing: each was read back, moved to the recycle bin, and confirmed through the cloud note list. No test note was permanently deleted, and no assessment was submitted.
+自动化回归测试使用模拟接口、临时账本和合成任务日志。测试不会移动真实笔记、创建真实云端请求或提交测评。本地任务中心已通过本地服务进行基本验证。回收站实测使用专门创建的临时私有笔记，逐条验证创建后的云端回读、移入回收站，以及移动后在云端列表中的状态。测试笔记均未被永久删除。

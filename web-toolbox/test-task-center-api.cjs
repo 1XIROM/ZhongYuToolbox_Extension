@@ -106,3 +106,28 @@ test('a fresh attempt clears stale retries and includes image/capture stages', (
         assert.equal(retry.status, '\u5904\u7406\u4e2d');
     } finally { fs.rmSync(root, { recursive: true, force: true }); }
 });
+
+
+test('image versions and timeouts use the task ledger without duplicate rows', () => {
+    const root = temp();
+    const imageId = '1'.repeat(20);
+    const assetId = '2'.repeat(32);
+    const timeoutId = '3'.repeat(20);
+    try {
+        write(root, `state/${'a'.repeat(64)}.json`, {
+            image: { route: 'codex', task_id: imageId, image_version: 'new', image_results: {
+                old: { uploaded: false }, new: { answer: 'h' + assetId, uploaded: true }
+            } },
+            timeout: { route: 'deepseek', task_id: timeoutId, timed_out: { stage: 'html_render' } }
+        });
+        write(root, `logs/codex-image/${assetId.slice(0, 16)}.jsonl`, JSON.stringify({ stage: 'task', ok: false }));
+        write(root, `logs/deepseek/${timeoutId}.jsonl`, JSON.stringify({ stage: 'task', ok: false, retry_at: 1900000000 }));
+        const result = api.buildStatus(root, Date.parse('2026-12-07T10:00:00Z'));
+        assert.equal(result.tasks.length, 2);
+        assert.equal(result.tasks.find(row => row.id === imageId).status, '\u5df2\u56de\u4f20');
+        const skipped = result.tasks.find(row => row.id === timeoutId);
+        assert.equal(skipped.status, '\u5df2\u8df3\u8fc7\uff08\u8d85\u65f6\uff09');
+        assert.equal(skipped.retryAt, null);
+        assert.equal(result.counts.skipped, 1);
+    } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});

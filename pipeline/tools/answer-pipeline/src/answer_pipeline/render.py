@@ -362,6 +362,8 @@ def parse_answers(md_text: str, *, general: bool = False) -> List[dict]:
                 block["answer"].append(line)
             elif mode == "why":
                 block["why"].append(line)
+            elif mode == "scope":
+                block.setdefault("trailing_notes", []).append(line)
         blocks.append(block)
     return blocks
 
@@ -435,6 +437,8 @@ def render_block(b: dict, title: str = "") -> str:
         out.append(f'  <blockquote>{inline_md(q)}</blockquote>')
     if b["scope"]:
         out.append(f'  <blockquote>高中范围：{inline_md(b["scope"])}</blockquote>')
+    for note in b.get("trailing_notes", ()):
+        out.append(f"  <p>{inline_md(note)}</p>")
     out.append('</section>')
     return '\n'.join(out) + '\n'
 

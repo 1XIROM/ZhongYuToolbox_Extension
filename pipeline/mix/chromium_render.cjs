@@ -162,14 +162,14 @@ function renderer(executable, work) {
 async function daemon(executable, work, workspace) {
   const token = process.env.MIX_RENDER_TOKEN;
   if (!token || !workspace) throw new Error('renderer token or workspace missing');
-  const engine = renderer(executable, work);
+  const lanes = Object.fromEntries(["dom", "pdf"].map(kind => [kind, {
+    engine: renderer(executable, join(work, kind)), queue: Promise.resolve(), waiting: 0,
+  }]));
   const inside = (path) => {
     if (typeof path !== 'string' || !isAbsolute(path)) return false;
     const rel = relative(workspace, resolve(path));
     return rel && !isAbsolute(rel) && rel !== '..' && !rel.startsWith('..\\') && !rel.startsWith('../');
   };
-  let queue = Promise.resolve();
-  let waiting = 0;
   let closing = false;
   const server = http.createServer(async (req, res) => {
     if (closing || req.method !== 'POST' || req.url !== '/render' || req.headers.authorization !== `Bearer ${token}`) {
@@ -184,19 +184,20 @@ async function daemon(executable, work, workspace) {
       }
       const { kind, source, output } = JSON.parse(raw);
       if (!['dom', 'pdf'].includes(kind) || !inside(source) || !inside(output)) throw new Error('invalid renderer request');
-      if (waiting >= 4) {
+      const lane = lanes[kind];
+      if (lane.waiting >= 4) {
         res.writeHead(503).end('render queue is full');
         return;
       }
       const start = Date.now();
-      waiting++;
-      const job = queue.then(async () => {
+      lane.waiting++;
+      const job = lane.queue.then(async () => {
         if (Date.now() - start > 30000) throw new Error('render queue timeout');
         const queued_ms = Date.now() - start;
-        await engine.render(kind, source, output);
+        await lane.engine.render(kind, source, output);
         return { queued_ms, render_ms: Date.now() - start - queued_ms };
       });
-      queue = job.catch(() => {});
+      lane.queue = job.catch(() => {});
       try {
         const timings = await job;
         res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(timings));
@@ -204,7 +205,7 @@ async function daemon(executable, work, workspace) {
         if (!res.headersSent) res.writeHead(500);
         res.end(error.message);
       } finally {
-        waiting--;
+        lane.waiting--;
       }
     } catch (error) {
       res.writeHead(400).end('invalid renderer request');
@@ -214,8 +215,10 @@ async function daemon(executable, work, workspace) {
   const close = async () => {
     closing = true;
     server.close();
-    await queue;
-    await engine.close();
+    await Promise.all(Object.values(lanes).map(async lane => {
+      await lane.queue;
+      await lane.engine.close();
+    }));
   };
   process.stdin.resume();
   process.stdin.once('end', () => close().catch(() => { process.exitCode = 1; }));

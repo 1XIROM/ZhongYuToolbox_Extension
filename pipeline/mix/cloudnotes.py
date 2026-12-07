@@ -21,6 +21,7 @@ CLAIM = "http://schemas.xmlsoap.org/ws/2005/05/identity/claims/nameidentifier"
 SCHOOL_DISCOVERY = "https://hagateway.zykj.org/api/discovery/"
 
 import task_log
+import task_deadline
 
 class CloudError(RuntimeError):
     def __init__(self, message, status=None):
@@ -63,15 +64,16 @@ def request(url, method="GET", body=None, headers=None, limit=32 << 20, timeout=
     with task_log.step("cloud_http", method=method, endpoint=public_path) as event:
         try:
             with build_opener(proxy_handler(proxy_variable), NoRedirect()).open(
-                Request(url, data=body, headers=headers or {}, method=method), timeout=timeout
+                Request(url, data=body, headers=headers or {}, method=method), timeout=task_deadline.remaining(timeout)
             ) as response:
                 event.update(status=response.status, request_id=task_log.request_id(response.headers))
-                data = response.read(limit + 1)
+                data = task_deadline.read(response, limit + 1)
         except HTTPError as exc:
             error = CloudError(f"{method} {public_path}: HTTP {exc.code}", exc.code)
             error.request_id = task_log.request_id(exc.headers)
             raise error from None
         except (URLError, OSError):
+            task_deadline.remaining()
             raise CloudError(f"{method} {public_path}: network error or timeout") from None
         if len(data) > limit:
             raise CloudError("Response exceeds the size limit")

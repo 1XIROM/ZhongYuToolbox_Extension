@@ -11,6 +11,7 @@ import tempfile
 from pathlib import Path
 
 import task_log
+import task_deadline
 from board_geometry import layout
 from cloudnotes import CN, CloudError, oss_url, request
 
@@ -88,9 +89,9 @@ def render_pdf(chrome, html, pdf, profile, *, environment=None):
 
         def print_pdf(document, target):
             static.write_text(document, encoding="utf-8")
-            result = subprocess.run(
+            result = task_deadline.run(
                 [node, str(renderer), chrome, "pdf", str(static), str(target), folder],
-                capture_output=True, text=True, encoding="utf-8", errors="replace",
+                text=True, encoding="utf-8", errors="replace",
                 env={**os.environ, **(environment or {})},
                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0), timeout=120,
             )
@@ -118,6 +119,7 @@ def render_pdf(chrome, html, pdf, profile, *, environment=None):
                     pending = compact
         except (CloudError, OSError, RuntimeError, ValueError, AttributeError, subprocess.SubprocessError) as exc:
             task_log.write("pdf_compaction", diagnostic=type(exc).__name__, accepted=False)
+        task_deadline.remaining()
         os.replace(pending, pdf)
 
 

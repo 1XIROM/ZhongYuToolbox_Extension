@@ -7,6 +7,8 @@ import json
 import os
 import re
 import subprocess
+
+import task_deadline
 import sys
 import tempfile
 from collections import Counter
@@ -168,8 +170,8 @@ def generate(payload, image, interpreter):
     with tempfile.TemporaryDirectory(prefix="draw-", dir=image.parent) as folder:
         pending = Path(folder) / "figure.png"
         try:
-            result = subprocess.run([interpreter, "-B", str(Path(__file__).resolve()), str(pending)],
-                                    input=payload, capture_output=True, timeout=60,
+            result = task_deadline.run([interpreter, "-B", str(Path(__file__).resolve()), str(pending)],
+                                    input=payload, timeout=60,
                                     creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         except OSError as exc:
             raise ChemError(f"无法启动绘图 Python，请检查 MIX_CHEM_PYTHON（{exc}）") from None
