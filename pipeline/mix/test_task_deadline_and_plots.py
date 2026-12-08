@@ -1,4 +1,6 @@
 import argparse
+from http.client import HTTPResponse
+from io import BytesIO
 import json
 from pathlib import Path
 import subprocess
@@ -6,6 +8,7 @@ import sys
 import tempfile
 import time
 import unittest
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import pipeline
@@ -30,6 +33,41 @@ def note(source, title):
 def options(**overrides):
     return argparse.Namespace(**(dict(run=True, upload=False, limit=0, note_id=None, screenshot=False,
         ds_engine="harness", ds_full_access=False, codex_image_debug=False, task_timeout=None) | overrides))
+
+
+class DeadlineReadTests(unittest.TestCase):
+    def response(self, body):
+        stream = BytesIO(b"HTTP/1.1 200 OK\r\nContent-Length: " + str(len(body)).encode()
+                         + b"\r\n\r\n" + body)
+
+        def settimeout(value):
+            if stream.closed:
+                raise OSError(10038, "Socket is closed")
+
+        stream.raw = SimpleNamespace(_sock=SimpleNamespace(gettimeout=lambda: 90, settimeout=settimeout))
+        response = HTTPResponse(SimpleNamespace(makefile=lambda mode: stream))
+        self.addCleanup(response.close)
+        response.begin()
+        return response
+
+    def test_complete_body_closes_socket_before_next_iteration(self):
+        body = b"x" * 70000
+        with task_deadline.scope(time.time() + 10):
+            response = self.response(body)
+            self.assertEqual(task_deadline.read(response, len(body) + 1), body)
+            self.assertTrue(response.isclosed())
+
+    def test_read_respects_size_limit(self):
+        with task_deadline.scope(time.time() + 10):
+            self.assertEqual(task_deadline.read(self.response(b"abcdef"), 3), b"abc")
+
+    def test_deadline_after_final_read_still_expires(self):
+        response = self.response(b"abc")
+        with task_deadline.scope(time.time() + 10):
+            with patch.object(task_deadline, "remaining", side_effect=[1, task_deadline.Expired()]):
+                with self.assertRaises(task_deadline.Expired):
+                    task_deadline.read(response, 10)
+        self.assertTrue(response.isclosed())
 
 
 class TaskStateTests(unittest.TestCase):

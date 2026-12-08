@@ -40,6 +40,24 @@ class RenderRepairTests(unittest.TestCase):
             self.assertEqual(draft.read_text(encoding='utf-8'), 'fixed\n')
             self.assertTrue(entry['render_repair']['validated'])
 
+    def test_codex_repairs_the_exact_short_reply_without_changing_the_body(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            draft = root / 'answer.md'
+            draft.write_text('已收到', encoding='utf-8')
+            output = root / 'answer.html'
+            fixed = '<!-- format: general -->\n# 回执\n\n## 回复\n\n已收到'
+            entry = {}
+            with (patch.object(pipeline, 'render', side_effect=[pipeline.DraftRenderError('没有 ## 标题'), None]) as render,
+                  patch.object(pipeline, 'run_codex', return_value=fixed) as codex):
+                pipeline.render_with_repair('codex', argparse.Namespace(), root, draft, output, entry, lambda: None)
+            payload = json.loads(codex.call_args.args[1].split('\n\n', 1)[1])
+            self.assertEqual(payload, {'draft': '已收到', 'error': '没有 ## 标题'})
+            self.assertEqual(codex.call_args.args[2], [])
+            self.assertEqual(render.call_args.args[2], draft.with_suffix('.repair.md'))
+            self.assertEqual(draft.read_text(encoding='utf-8'), fixed + '\n')
+            self.assertTrue(entry['render_repair']['validated'])
+
     def test_failed_candidates_are_bounded_and_infrastructure_failure_is_not_sent(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
@@ -138,3 +156,31 @@ class AnswerWorkerTests(unittest.TestCase):
             book = pipeline.load(root / (account + '.json'))
             self.assertEqual({entry['source_id'] for entry in book.values()}, {'one', 'two'})
             self.assertEqual(len(list((root / 'output/deepseek').glob('*.html'))), 2)
+
+
+class WorkBuddyRevisionTests(unittest.TestCase):
+    def test_title_change_queues_a_new_task_and_filters_stale_delivery(self):
+        from test_task_deadline_and_plots import Client, directory, note, options
+
+        account = pipeline.digest(Client.origin, Client.uid)
+        previous = dict(source_title='4 原题', route='workbuddy', uploaded=True,
+                        answer=pipeline.answer_id(account, 'one'))
+        notes = [directory('workbuddy'), note('one', '4 新题'), note('two', '4 新题')]
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            pipeline.save(root / (account + '.json'), {'one': previous})
+            with patch.object(pipeline, 'STATE', root), patch.object(pipeline, 'ROOT', root):
+                old_id = pipeline.note_revision(account, 'one', '4 原题', 'workbuddy', {'one': previous})[1]
+                current = pipeline.workbuddy_task_ids(account, notes)
+                self.assertEqual(len(current), 2)
+                self.assertNotIn(old_id, current)
+                self.assertEqual(len(pipeline.ready_tasks(Client(), options(upload=True), ['workbuddy'], notes, {},
+                                                          watch_mode=True)), 2)
+                self.assertEqual(pipeline.workbuddy_task_ids(account, notes, ['one']),
+                                 {pipeline.note_revision(account, 'one', '4 新题', 'workbuddy', {'one': previous})[1]})
+                queue = root / 'workbuddy-ready' / account
+                queue.mkdir(parents=True)
+                (queue / (old_id + '.md')).write_text('stale', encoding='utf-8')
+                with patch.object(pipeline.workbuddy, 'desktop_adapter') as desktop:
+                    pipeline.workbuddy_scan(account, eligible=lambda: current)()
+                    desktop.assert_not_called()

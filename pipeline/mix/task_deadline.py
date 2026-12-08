@@ -46,7 +46,7 @@ def read(response, limit):
     socket = getattr(getattr(getattr(response, "fp", None), "raw", None), "_sock", None)
     original = socket.gettimeout() if socket else None
     data = bytearray()
-    while len(data) < limit:
+    while len(data) < limit and not response.isclosed():
         timeout = remaining(original)
         if socket:
             socket.settimeout(timeout)

@@ -1193,6 +1193,9 @@ async function saveResourceList(userId, resourceList) {
 }
 
 async function saveNote(userId, customFileId, fileName, todayStr, ossRoot) {
+    const token = localStorage.getItem('token');
+    if (!token) throw new Error('请先登录后再上传 PDF');
+
     var fileUrl = ossRoot + 'note_v2/res/' + userId + '/' + todayStr + '/' + customFileId + '/';
     var plainData = JSON.stringify({
         fileId: customFileId,

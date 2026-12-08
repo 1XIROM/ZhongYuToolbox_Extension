@@ -252,7 +252,7 @@ def bind(root, path, save):
     print("已绑定 WorkBuddy 会话")
 
 
-def dispatcher(root, state, account, load, save, *, retry=False, selected=None):
+def dispatcher(root, state, account, load, save, *, retry=False, selected=None, eligible=None):
     queue = state / "workbuddy-ready" / account
     binding_file = state / (account + "-workbuddy.json")
     delivery_file = queue / "delivery.json"
@@ -275,6 +275,9 @@ def dispatcher(root, state, account, load, save, *, retry=False, selected=None):
                 next_notice = 0
                 path.unlink(missing_ok=True)
         ready = [path for path in ready if path.exists() and not manually_failed(root, "workbuddy", path.stem)]
+        if eligible is not None:
+            current = eligible()
+            ready = [path for path in ready if path.stem in current]
         if not ready:
             return
         active = next((path for path in ready if path.stem in entries), None)

@@ -72,9 +72,19 @@ def request(url, method="GET", body=None, headers=None, limit=32 << 20, timeout=
             error = CloudError(f"{method} {public_path}: HTTP {exc.code}", exc.code)
             error.request_id = task_log.request_id(exc.headers)
             raise error from None
-        except (URLError, OSError):
+        except (URLError, OSError) as exc:
+            cause = exc.reason if isinstance(exc, URLError) else exc
+            if isinstance(cause, OSError):
+                for key in ("errno", "winerror"):
+                    code = getattr(cause, key, None)
+                    if isinstance(code, int):
+                        event[key] = code
+            timed_out = isinstance(cause, TimeoutError)
+            event["diagnostic"] = ("socket_timeout" if timed_out else
+                                   "response_read_failed" if "status" in event else "connection_failed")
             task_deadline.remaining()
-            raise CloudError(f"{method} {public_path}: network error or timeout") from None
+            detail = "network timeout" if timed_out else "response read failed" if "status" in event else "connection failed"
+            raise CloudError(f"{method} {public_path}: {detail}") from None
         if len(data) > limit:
             raise CloudError("Response exceeds the size limit")
         return data
