@@ -24,9 +24,10 @@ import task_log
 import task_deadline
 
 class CloudError(RuntimeError):
-    def __init__(self, message, status=None):
+    def __init__(self, message, status=None, *, diagnostic=None):
         super().__init__(message)
         self.status = status
+        self.diagnostic = diagnostic
 
 
 class AuthError(CloudError):

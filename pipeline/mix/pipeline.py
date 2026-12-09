@@ -183,36 +183,64 @@ def download(client, fid, directory):
     directory.mkdir(parents=True, exist_ok=True)
     ready = directory / "resources.json"
     cached = load(ready)
-    rows = sorted(client.resources(fid), key=lambda r: int(r.get("pageIndex") or 0))
+    with task_log.step("resource_list"):
+        rows = sorted(client.resources(fid), key=_safe_page)
     signature = digest([(r.get("id"), r.get("md5"), r.get("updateTimeStamp"),
                          r.get("resourceType"), r.get("ossImageUrl"), r.get("wasDeleted")) for r in rows])
     if isinstance(cached, dict) and cached.get("signature") == signature:
         names = cached.get("files")
         if isinstance(names, list) and all(isinstance(f, str) and Path(f).name == f
                                            and (directory / f).is_file() for f in names):
+            task_log.write("resource_cache", ok=True, resource_count=len(rows), file_count=len(names))
             return [directory / f for f in names]
     files = []
     if len(rows) > 2000:
-        raise CloudError("Cloud note contains more than 2,000 resources")
+        raise CloudError("Cloud note contains more than 2,000 resources", diagnostic="resource_count_limit")
     total_bytes = 0
-    for row in rows:
+    downloaded = accepted = 0
+    for index, row in enumerate(rows):
         kind = str(row.get("resourceType"))
         if kind not in ("0", "2") or row.get("wasDeleted") or not row.get("ossImageUrl"):
+            task_log.write("resource_skip", resource_index=index, page=_safe_page(row),
+                           resource_type=kind[:16], deleted=bool(row.get("wasDeleted")),
+                           has_storage_url=bool(row.get("ossImageUrl")))
             continue
-        data = request(oss_url(row["ossImageUrl"]))
+        page = _safe_page(row)
+        with task_log.step("resource_download", resource_index=index, page=page,
+                           resource_type=kind, md5_expected=bool(row.get("md5"))):
+            data = request(oss_url(row["ossImageUrl"]))
+        downloaded += 1
         total_bytes += len(data)
         if total_bytes > (512 << 20):
-            raise CloudError("Question image data exceeds the 512 MiB safety limit")
-        if row.get("md5") and native_note.md5(data) != str(row["md5"]).upper():
-            raise CloudError("Question image checksum did not match")
-        ext = ("png" if data.startswith(b"\x89PNG\r\n\x1a\n") else "jpg" if data.startswith(b"\xff\xd8")
-               else "webp" if data[:4] == b"RIFF" and data[8:12] == b"WEBP" else None)
-        if ext:
-            name = f"page-{int(row.get('pageIndex') or 0):03d}-{'preview' if kind == '2' else 'original'}-{len(files):03d}.{ext}"
+            raise CloudError("Question image data exceeds the 512 MiB safety limit",
+                             diagnostic="resource_total_size_limit")
+        with task_log.step("resource_validation", resource_index=index, page=page,
+                           resource_type=kind, bytes=len(data), md5_expected=bool(row.get("md5"))):
+            if row.get("md5") and native_note.md5(data) != str(row["md5"]).upper():
+                raise CloudError("Question image checksum did not match", diagnostic="resource_checksum_mismatch")
+            ext = ("png" if data.startswith(b"\x89PNG\r\n\x1a\n") else
+                   "jpg" if data.startswith(b"\xff\xd8") else
+                   "webp" if data[:4] == b"RIFF" and data[8:12] == b"WEBP" else None)
+            if not ext:
+                task_log.write("resource_skip", resource_index=index, page=page,
+                               resource_type=kind, bytes=len(data), reason="unsupported_image_format")
+                continue
+            accepted += 1
+            name = f"page-{page:03d}-{'preview' if kind == '2' else 'original'}-{len(files):03d}.{ext}"
             (directory / name).write_bytes(data)
             files.append(name)
+    task_log.write("resource_summary", resource_count=len(rows), downloaded_count=downloaded,
+                   accepted_count=accepted, total_bytes=total_bytes)
     save(ready, {"signature": signature, "files": files})
     return [directory / f for f in files]
+
+
+def _safe_page(row):
+    try:
+        page = int(row.get("pageIndex") or 0)
+    except (TypeError, ValueError, OverflowError):
+        return 0
+    return page if 0 <= page <= 1_000_000 else 0
 
 
 def program(name):
@@ -768,14 +796,18 @@ def render(route, source_dir, draft, html):
                 raise CloudError(str(exc)) from None
 
 
-def ensure_destination(notes, parent, route, fid, title):
+def ensure_destination(notes, parent, route, fid, title, *, allow_title_update=False):
     if folder_ids(notes, [route]).get(route) != parent:
         raise CloudError("Destination folder changed; upload stopped")
     hits = [n for n in notes if file_id(n) == fid]
     if not hits:
         return False
     if (len(hits) != 1 or str(hits[0].get("parentId")) != parent or not private(hits[0])
-            or str(hits[0].get("type")) != "12" or hits[0].get("fileName") != title):
+            or str(hits[0].get("type")) != "12"):
+        raise CloudError("Answer ID already exists elsewhere or has changed; refusing to overwrite")
+    if hits[0].get("fileName") != title:
+        if allow_title_update:
+            return False
         raise CloudError("Answer ID already exists elsewhere or has changed; refusing to overwrite")
     return True
 
@@ -788,13 +820,24 @@ def save_image(image, path):
     temporary.replace(path)
 
 
-def publish_image(client, route, source, parent, result, path, persist, *, text_pdf=None):
+def publish_image(client, route, source, parent, result, path, persist, *, text_pdf=None,
+                  allow_title_update=False):
     fid, title = result["answer"], result["title"]
     with task_log.step("upload", route=route):
         current = client.notes()
         if not any(file_id(n) == source and str(n.get("parentId")) == parent and private(n) for n in current):
             raise CloudError("Source note changed folders or is no longer private")
-        if ensure_destination(current, parent, route, fid, title):
+        existing = [n for n in current if file_id(n) == fid]
+        if allow_title_update and len(existing) == 1 and existing[0].get("fileName") != title:
+            old = existing[0]
+            if (str(old.get("parentId")) != parent or not private(old) or str(old.get("type")) != "12"):
+                raise CloudError("Image result identity changed; refusing title migration")
+            payload = dict(old)
+            payload["fileName"] = title
+            with task_log.step("image_title_update"):
+                client.notes_api("Notes/AddOrUpdate", payload)
+            current = client.notes()
+        if ensure_destination(current, parent, route, fid, title, allow_title_update=allow_title_update):
             with task_log.step("cloud_readback"):
                 native_note.verify(client, fid, result.get("checksums"), read_bytes=True)
         else:
@@ -843,6 +886,23 @@ def stop_expired(entry, persist, route, suffix, *, stage="", log_path=None):
     print(f"[{route}] {suffix} 已跳过（超时）", flush=True)
 
 
+def image_result_title(source_title, caption_text="", prompt=""):
+    title = str(source_title or "\u672a\u547d\u540d").replace(debug_image.MARKER, "").strip()
+    match = next((found for line in caption_text.splitlines()
+                  if (found := question_context.SUMMARY.fullmatch(line.strip()))), None) if caption_text else None
+    overview = question_context.plain(match[1]) if match else (
+        question_context.overview(caption_text) if caption_text else "")
+    if not overview or overview in ("\u56fe\u7247\u8bf4\u660e", "\u9898\u76ee\u5185\u5bb9", "\u9898\u76ee\u5185\u5bb9\u6982\u8ff0"):
+        overview = question_context.overview(prompt) if prompt else ""
+    if overview in ("", "\u56fe\u7247\u8bf4\u660e", "\u9898\u76ee\u5185\u5bb9", "\u9898\u76ee\u5185\u5bb9\u6982\u8ff0"):
+        overview = "\u751f\u6210\u914d\u56fe"
+    return question_context.result_title(title, f"<!-- summary: {overview} -->")
+
+
+def image_legacy_title(title):
+    return str(title or "").startswith("[\u751f\u56fe\u7ed3\u679c ")
+
+
 def image_debug(client, args, note, account, parent, location, suffix, entry, persist, *, requested=None):
     source = file_id(note)
     title = str(note.get("fileName") or "未命名")
@@ -861,15 +921,22 @@ def image_debug(client, args, note, account, parent, location, suffix, entry, pe
     task = result_id[1:17]
     versions = entry.setdefault("image_results", {})
     result = versions.setdefault(version, {"answer": result_id, "created": int(time.time()),
-                                          "title": f"[生图结果 {task}] {title.replace(debug_image.MARKER, '').strip()}"})
-    if result.get("uploaded"):
-        persist()
-        return
-    result["attempts"] = result.get("attempts", 0) + 1
-    persist()
+                                          "title": f"[\u751f\u56fe\u7ed3\u679c {task}] {title.replace(debug_image.MARKER, '').strip()}"})
     path = ROOT / "output" / "codex" / "image-debug" / (result_id + ".png")
     prompt_path = ROOT / "drafts" / "codex" / "image-debug" / (result_id + ".txt")
     caption_path = prompt_path.with_suffix(".md")
+    if result.get("uploaded"):
+        if args.upload and image_legacy_title(result.get("title")) and caption_path.is_file():
+            result["title"] = image_result_title(title, caption_path.read_text(encoding="utf-8-sig"))
+            persist()
+            text_pdf = path.with_name(path.stem + "-text.pdf")
+            publish_image(client, "codex", source, parent, result, path, persist,
+                          text_pdf=text_pdf if text_pdf.is_file() else None, allow_title_update=True)
+        else:
+            persist()
+        return
+    result["attempts"] = result.get("attempts", 0) + 1
+    persist()
     prompt, caption = requested if isinstance(requested, tuple) else (requested, "")
     with task_log.task_log(ROOT / "logs" / "codex-image" / (task + ".jsonl"), task, result["attempts"]):
         task_log.write("input", source=suffix, version=version, attachments=len(images), model=args.image_model)
@@ -900,6 +967,9 @@ def image_debug(client, args, note, account, parent, location, suffix, entry, pe
                 temporary.write_text(GENERAL_FORMAT + "\n# 图片说明\n\n## 说明\n\n" + printable_sources(caption) + "\n", encoding="utf-8")
                 temporary.replace(caption_path)
             prompt_path.write_text(prompt, encoding="utf-8")
+            title_source = caption_path.read_text(encoding="utf-8-sig") if caption_path.is_file() else caption
+            result["title"] = image_result_title(title, title_source, prompt)
+            persist()
             result["generation_pending"] = True
             persist()
             try:
@@ -1123,7 +1193,12 @@ def cycle(client, args, routes, *, notes=None, stopped=None, retry_after=None, p
                 entry["image_version"] = version
                 persist()
             image_result = entry.get("image_results", {}).get(version, {})
-            if image_result.get("uploaded") or (not args.upload and image_result.get("local_ready")):
+            caption_result = ROOT / "drafts" / "codex" / "image-debug" / (image_result.get("answer", "") + ".md")
+            needs_image_title_migration = (args.upload and image_result.get("uploaded")
+                                           and image_legacy_title(image_result.get("title"))
+                                           and caption_result.is_file())
+            if ((image_result.get("uploaded") and not needs_image_title_migration)
+                    or (not args.upload and image_result.get("local_ready"))):
                 if entry.pop("deadline_at", None) is not None:
                     persist()
                 continue
@@ -1211,7 +1286,8 @@ def cycle(client, args, routes, *, notes=None, stopped=None, retry_after=None, p
                             current = client.notes()
                             if folder_ids(current, [route]).get(route) != parent:
                                 continue
-                            live = next((n for r, n in candidates(current, {route: parent}, output_ids)
+                            live = next((n for r, n in candidates(
+                                current, {route: parent}, result_ids(account, current, ledger))
                                          if r == route and file_id(n) == source), None)
                             if live is None or note_title(live) != title:
                                 continue
@@ -1320,9 +1396,21 @@ def cycle(client, args, routes, *, notes=None, stopped=None, retry_after=None, p
                     message += f"（{delay} 秒后重试）"
                 retry_seconds = retry_after.get(key, (0, None))[1] if retry_after is not None else None
                 task_log.write("attempt", ok=False, route=route, error=type(exc).__name__,
-                               status=getattr(exc, "status", None), retry_seconds=retry_seconds,
+                               status=getattr(exc, "status", None), diagnostic=getattr(exc, "diagnostic", None),
+                               retry_seconds=retry_seconds,
                                retry_at=int(time.time()) + retry_seconds if retry_seconds is not None else None)
                 print(f"[{route}] {suffix}: {message}")
+            except Exception as exc:
+                failed = True
+                entry["last_stage"] = getattr(exc, "task_stage", "unexpected_error") or "unexpected_error"
+                persist()
+                task_log.write("unexpected_error", ok=False, error=type(exc).__name__,
+                               route=route, source_id=source, stage=entry["last_stage"])
+                if retry_after is not None:
+                    _, previous = retry_after.get(key, (0, 0))
+                    delay = min(900, 2 * previous) if previous else 60
+                    retry_after[key] = (time.monotonic() + delay, delay)
+                print(f"[{route}] unexpected task error {type(exc).__name__}", file=sys.stderr, flush=True)
     return int(failed)
 
 
@@ -1379,7 +1467,12 @@ def ready_tasks(client, args, routes, notes, retries, *, watch_mode):
                 version = known_image_version(title, args.image_model, folder, requested)
                 if version and version == entry.get("image_version"):
                     result = entry.get("image_results", {}).get(version, {})
-                    if entry.get("timed_out") or result.get("uploaded") or (not args.upload and result.get("local_ready")):
+                    caption_result = ROOT / "drafts" / "codex" / "image-debug" / (result.get("answer", "") + ".md")
+                    needs_image_title_migration = (args.upload and result.get("uploaded")
+                                                   and image_legacy_title(result.get("title"))
+                                                   and caption_result.is_file())
+                    if (entry.get("timed_out") or (result.get("uploaded") and not needs_image_title_migration)
+                            or (not args.upload and result.get("local_ready"))):
                         continue
         if retries.get(key, (0, 0))[0] > time.monotonic() and entry.get("deadline_at", float("inf")) > time.time():
             continue
@@ -1412,14 +1505,23 @@ class AnswerWorkers:
     def start_ready(self, notes, discovered=None):
         for future in list(self.active):
             if future.done():
-                self.active.pop(future)
+                task_meta = self.active.pop(future, ("unknown", "unknown", None))
                 try:
                     self.failed |= bool(future.result())
                 except AuthError:
                     raise
                 except (CloudError, OSError, subprocess.SubprocessError, ValueError) as exc:
                     self.failed = True
-                    print(f"[watch] 任务执行失败：{exc if isinstance(exc, CloudError) else type(exc).__name__}", file=sys.stderr)
+                    print(f"[watch] Task failed: {exc if isinstance(exc, CloudError) else type(exc).__name__}",
+                          file=sys.stderr)
+                except Exception as exc:
+                    self.failed = True
+                    route, source, _ = task_meta
+                    with task_log.task_log(ROOT / "logs" / route / (source + ".jsonl"), source, 0):
+                        task_log.write("worker_unhandled", ok=False, error=type(exc).__name__,
+                                       route=route, source_id=source)
+                    print(f"[watch] Unexpected task error isolated; continuing: {type(exc).__name__}",
+                          file=sys.stderr)
         busy_groups = {group for _, _, group in self.active.values() if group is not None}
         busy_sources = {source for _, source, _ in self.active.values()}
         usage = {route: sum(r == route for r, _, _ in self.active.values()) for route in self.routes}

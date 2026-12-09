@@ -58,7 +58,7 @@ def step(stage, **fields):
         if isinstance(exc, task_deadline.Expired) and not exc.stage:
             exc.stage = stage
         fields.update(error=type(exc).__name__)
-        for name in ("status", "request_id", "error_code"):
+        for name in ("status", "request_id", "error_code", "diagnostic"):
             value = getattr(exc, name, None)
             if value is not None:
                 fields[name] = value
