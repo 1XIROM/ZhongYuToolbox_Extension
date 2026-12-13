@@ -1,4 +1,5 @@
 import json
+import math
 from pathlib import Path
 import tempfile
 import unittest
@@ -60,6 +61,52 @@ class DiagramTests(unittest.TestCase):
         self.assertAlmostEqual(tangent[1][1] - tangent[0][1], -2, places=6)
         region = next(i for i in diagram_render.compile_spec(VELOCITY)['items'] if i['type'] == 'fill')['points']
         self.assertEqual((region[0], region[1], region[-2], region[-1]), ([1., 0], [1., 3.], [4., 6.], [4., 0]))
+
+    def test_removable_hole_is_split_and_open(self):
+        value = dict(x=[-4, 4], y=[-3, 4], objects=[
+            dict(id='f', type='function', expr='(x^2-2)/(x-sqrt(2))'),
+        ])
+        result = diagram_render.compile_spec(value)['items']
+        left, right, hole = result
+        root = math.sqrt(2)
+        self.assertLess(left['points'][-1][0], root)
+        self.assertGreater(right['points'][0][0], root)
+        self.assertTrue(hole['open'])
+        self.assertAlmostEqual(hole['xy'][0], root)
+        self.assertAlmostEqual(hole['xy'][1], 2 * root, places=6)
+
+        value['objects'][0].update(expr='x+1', holes=[[1, 2]])
+        left, right, hole = diagram_render.compile_spec(value)['items']
+        self.assertLess(left['points'][-1][0], 1)
+        self.assertGreater(right['points'][0][0], 1)
+        self.assertEqual(hole['xy'], [1, 2])
+        self.assertTrue(hole['open'])
+
+    def test_denominator_touch_and_sign_jump(self):
+        value = dict(x=[-4, 4], y=[-5, 5], objects=[
+            dict(id='f', type='function', expr='(x-.123)^2/(x-.123)^2'),
+        ])
+        result = diagram_render.compile_spec(value)['items']
+        self.assertEqual([item['type'] for item in result], ['curve', 'curve', 'point'])
+        self.assertTrue(result[-1]['open'])
+        self.assertAlmostEqual(result[-1]['xy'][0], .123)
+        self.assertAlmostEqual(result[-1]['xy'][1], 1)
+        value['objects'][0]['expr'] = '(x-.123)/(floor(x-.123)+.5)'
+        self.assertFalse(any(item['type'] == 'point' for item in diagram_render.compile_spec(value)['items']))
+
+    def test_poles_are_split_without_finite_holes(self):
+        for expression, poles in [('1/(x-.123)', [.123]), ('tan(x)', [-math.pi/2, math.pi/2])]:
+            with self.subTest(expression=expression):
+                result = diagram_render.compile_spec(dict(x=[-2.8, 3.3], y=[-3, 4], objects=[
+                    dict(id='f', type='function', expr=expression),
+                    dict(id='a', type='asymptote', axis='x', at=poles[0]),
+                ]))['items']
+                self.assertFalse(any(item['type'] == 'point' for item in result))
+                paths = [item['points'] for item in result if item['type'] == 'curve']
+                self.assertEqual(len(paths), len(poles) + 1)
+                for pole in poles:
+                    self.assertFalse(any(path[0][0] < pole < path[-1][0] for path in paths))
+                self.assertEqual(result[-1]['label'], f'x = {poles[0]:g}')
 
     def test_invalid_specs_point_to_failed_object_and_do_not_render(self):
         with tempfile.TemporaryDirectory() as temp, patch('diagram_render.draw') as draw:

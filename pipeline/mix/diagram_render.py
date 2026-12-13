@@ -25,7 +25,7 @@ FIELDS = {
     'foot': ('point', 'line'), 'segment': ('points',), 'line': ('points',),
     'perpendicular': ('point', 'line'), 'circle': ('center', 'through'),
     'circumcircle': ('points',), 'polygon': ('points',), 'angle': ('points',),
-    'function': ('expr', 'domain', 'ends'), 'tangent': ('function', 'at'),
+    'function': ('expr', 'domain', 'ends', 'holes'), 'asymptote': ('axis', 'at'), 'tangent': ('function', 'at'),
     'area': ('function', 'domain'), 'label': ('xy', 'text'),
 }
 
@@ -78,6 +78,77 @@ def sample(fn, lo, hi, yrange):
     if len(current) >= 2:
         paths.append(current)
     return paths
+
+
+def denominator_zeros(denominators, lo, hi):
+    def evaluate(fn, x):
+        try:
+            return fn(x)
+        except (ArithmeticError, ValueError):
+            return math.nan
+
+    roots = set()
+    xs = [lo + (hi - lo) * i / 400 for i in range(401)]
+    for fn in denominators:
+        remaining()
+        values = [evaluate(fn, x) for x in xs]
+        for i, (fa, fb) in enumerate(zip(values, values[1:])):
+            if not (math.isfinite(fa) and math.isfinite(fb)):
+                continue
+            left, right = xs[i:i + 2]
+            if fa == 0 and fb != 0:
+                roots.add(left)
+            elif fb == 0 and fa != 0:
+                roots.add(right)
+            elif (fa < 0) != (fb < 0) and fa and fb:
+                for _ in range(48):
+                    mid = (left + right) / 2
+                    fm = evaluate(fn, mid)
+                    if not math.isfinite(fm) or fm == 0 or mid in (left, right):
+                        break
+                    if (fm < 0) == (fa < 0):
+                        left = mid
+                    else:
+                        right = mid
+                # A sign change across a jump does not establish a denominator zero.
+                if abs(fm) <= min(abs(fa), abs(fb)) * 1e-5:
+                    roots.add(mid)
+        for i in range(1, len(xs) - 1):
+            before, center, after = map(abs, values[i - 1:i + 2])
+            if not (0 < center < min(before, after) and math.isfinite(max(before, after))):
+                continue
+            # An even-multiplicity root can be a local minimum without a sign change.
+            left, right = xs[i - 1], xs[i + 1]
+            if any(left <= root <= right for root in roots):
+                continue
+            for _ in range(42):
+                m1, m2 = (2 * left + right) / 3, (left + 2 * right) / 3
+                if abs(evaluate(fn, m1)) <= abs(evaluate(fn, m2)):
+                    right = m2
+                else:
+                    left = m1
+            mid = (left + right) / 2
+            if abs(evaluate(fn, mid)) <= center * 1e-10:
+                roots.add(mid)
+    return roots
+
+
+def removable_height(fn, point, distance, yrange):
+    # The two one-sided estimates must agree and converge at a visible height.
+    span = yrange[1] - yrange[0]
+    estimates = []
+    for sign in (-1, 1):
+        a, b, c = (fn(point + sign * distance * factor) for factor in (1, .5, .25))
+        if None in (a, b, c):
+            return None
+        coarse, fine = 2 * b - a, 2 * c - b
+        if abs(coarse - fine) > span * 1e-4:
+            return None
+        estimates.append(fine)
+    height = sum(estimates) / 2
+    if abs(estimates[0] - estimates[1]) <= span * 1e-4 and yrange[0] <= height <= yrange[1]:
+        return height
+    return None
 
 
 def compile_spec(value):
@@ -201,20 +272,58 @@ def compile_spec(value):
                        for i in range(41)]
                 add('curve', points=arc)
                 mark(arc[20])
+            elif kind == 'asymptote':
+                axis, at = item.get('axis'), number(item.get('at'))
+                if axis not in ('x', 'y'):
+                    raise ValueError('asymptote axis must be x or y')
+                axis_range = x if axis == 'x' else y
+                if not axis_range[0] <= at <= axis_range[1]:
+                    raise ValueError('asymptote must be within the coordinate range')
+                add('asymptote', axis=axis, at=at, label=label or f'{axis} = {at:g}')
             elif kind == 'function':
-                fn = expression(item.get('expr'))
+                denominators = []
+                fn = expression(item.get('expr'), denominators=denominators)
                 lo, hi = interval(item.get('domain', list(x)))
                 ends = item.get('ends', [None, None])
                 if not isinstance(ends, list) or len(ends) != 2 or any(e not in (None, 'open', 'closed') for e in ends):
                     raise ValueError('ends must be two values: open, closed or null')
                 visible_lo, visible_hi = max(lo, x[0]), min(hi, x[1])
-                paths = sample(fn, visible_lo, visible_hi, y) if visible_lo < visible_hi else []
+                explicit = item.get('holes', [])
+                if not isinstance(explicit, list) or len(explicit) > 16:
+                    raise ValueError('holes must be a list of at most 16 [x,y] points')
+                holes = dict(xy(point) for point in explicit)
+                if any(not lo < point < hi for point in holes):
+                    raise ValueError('hole must lie inside the function domain')
+                roots = denominator_zeros(denominators, visible_lo, visible_hi) if visible_lo < visible_hi else set()
+                tolerance = (visible_hi - visible_lo) * 1e-10
+                breaks = sorted(point for point in roots if visible_lo < point < visible_hi
+                                and not any(abs(point - hole) <= tolerance for hole in holes))
+                breaks = [point for i, point in enumerate(breaks) if not i or point - breaks[i - 1] > tolerance]
+                breaks = sorted(set(breaks) | {point for point in holes if visible_lo < point < visible_hi})
+                if len(breaks) > 32:
+                    raise ValueError('Too many function discontinuities')
+                bounds = [visible_lo, *breaks, visible_hi]
+                offsets = {point: min(point - bounds[i - 1], bounds[i + 1] - point) * 1e-4
+                           for i, point in enumerate(breaks, 1)}
+                for point in breaks:
+                    if point not in holes:
+                        height = removable_height(fn, point, offsets[point], y)
+                        if height is not None:
+                            holes[point] = height
+                paths = []
+                for a, b in zip(bounds, bounds[1:]):
+                    left, right = a + offsets.get(a, 0), b - offsets.get(b, 0)
+                    if left < right:
+                        paths.extend(sample(fn, left, right, y))
                 if not paths:
                     raise ValueError('Function has no visible, finite curve in the coordinate range')
                 for path in paths:
                     add('curve', points=path)
                 if len(primitives) > 160:
                     raise ValueError('Too many disconnected paths')
+                for point, height in holes.items():
+                    if visible_lo < point < visible_hi and y[0] <= height <= y[1]:
+                        add('point', xy=[point, height], open=True, label='')
                 for endpoint, style in zip((lo, hi), ends):
                     if style:
                         height = fn(endpoint)
@@ -222,13 +331,13 @@ def compile_spec(value):
                             raise ValueError('Marked endpoint is undefined')
                         add('point', xy=[endpoint, height], open=style == 'open', label='')
                 mark(paths[-1][len(paths[-1]) * 2 // 3])
-                registry[name] = ('function', (fn, lo, hi))
+                registry[name] = ('function', (fn, lo, hi, breaks))
             elif kind in ('tangent', 'area'):
-                fn, lo, hi = ref(item.get('function'), 'function')
+                fn, lo, hi, breaks = ref(item.get('function'), 'function')
                 if kind == 'tangent':
                     at = number(item.get('at'))
                     d = min(max((hi - lo) * 1e-5, 1e-8), (at - lo) / 2, (hi - at) / 2)
-                    if d <= 0 or (f := fn(at)) is None or (left := fn(at - d)) is None or (right := fn(at + d)) is None:
+                    if d <= 0 or any(abs(at - point) <= d for point in breaks) or (f := fn(at)) is None or (left := fn(at - d)) is None or (right := fn(at + d)) is None:
                         raise ValueError('Tangent requires a finite interior point')
                     m1, m2 = (f - left) / d, (right - f) / d
                     if abs(m1-m2) > .003 * max(1, min(abs(m1), abs(m2))):
@@ -242,7 +351,7 @@ def compile_spec(value):
                     if not max(lo, x[0]) <= start < stop <= min(hi, x[1]):
                         raise ValueError('Area interval must lie in the visible function domain')
                     coords = sample(fn, start, stop, y)
-                    if len(coords) != 1 or len(coords[0]) != 801:
+                    if any(start <= point <= stop for point in breaks) or len(coords) != 1 or len(coords[0]) != 801:
                         raise ValueError('Area requires a continuous finite interval')
                     add('fill', points=[[start, 0], *coords[0], [stop, 0]])
                     mark([(start + stop) / 2, fn((start + stop) / 2) / 2])

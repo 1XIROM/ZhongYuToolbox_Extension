@@ -20,7 +20,7 @@ OPERATORS = {ast.Add: operator.add, ast.Sub: operator.sub, ast.Mult: operator.mu
              ast.Div: operator.truediv, ast.Pow: math.pow}
 
 
-def expression(text):
+def expression(text, *, denominators=None):
     if not isinstance(text, str) or not 0 < len(text) <= 180:
         raise ValueError("expr 必须是长度不超过 180 的公式")
     try:
@@ -43,6 +43,8 @@ def expression(text):
             return inner if isinstance(node.op, ast.UAdd) else lambda x: -inner(x)
         if isinstance(node, ast.BinOp) and type(node.op) in OPERATORS:
             left, right = compile_node(node.left), compile_node(node.right)
+            if denominators is not None and isinstance(node.op, ast.Div):
+                denominators.append(right)
             op = OPERATORS[type(node.op)]
             return lambda x: op(left(x), right(x))
         if (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
