@@ -126,9 +126,10 @@ def snapshot(root, account, now=None):
                 pending[stage_name] = event
             if event.get("ok") is True:
                 pending.pop(stage_name, None)
-                error = ""
-                if stage_name == "task":
-                    retry_at = 0
+                if not (stage_name == "task" and not event.get("outcome") and retry_at):
+                    error = ""
+                    if stage_name == "task":
+                        retry_at = 0
             if event.get("ok") is False:
                 pending.pop(stage_name, None)
                 error = str(event.get("error") or "任务失败")[:48]
@@ -184,8 +185,11 @@ def snapshot(root, account, now=None):
                             pending.clear(); error = ""; retry_at = 0
                         pending[stage_name] = event
                     if event.get("ok") is True:
-                        pending.pop(stage_name, None); error = ""
-                        if stage_name == "task": retry_at = 0
+                        pending.pop(stage_name, None)
+                        if not (stage_name == "task" and not event.get("outcome") and retry_at):
+                            error = ""
+                            if stage_name == "task":
+                                retry_at = 0
                     if event.get("ok") is False: pending.pop(stage_name, None); error = str(event.get("error") or "任务失败")[:48]
                     if isinstance(event.get("retry_at"), (int, float)): retry_at = int(event["retry_at"])
                 stage = next((name for name in reversed(list(pending)) if name != "task"), "")

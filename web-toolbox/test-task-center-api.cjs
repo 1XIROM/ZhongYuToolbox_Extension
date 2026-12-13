@@ -131,3 +131,21 @@ test('image versions and timeouts use the task ledger without duplicate rows', (
         assert.equal(result.counts.skipped, 1);
     } finally { fs.rmSync(root, { recursive: true, force: true }); }
 });
+
+test('B06 a legacy task success event does not erase a scheduled retry', () => {
+    const root = temp();
+    try {
+        const id = 'e'.repeat(20);
+        write(root, `state/${'e'.repeat(64)}.json`, {source:{route:'codex',task_id:id}});
+        write(root, `logs/codex/${id}.jsonl`, [
+            {stage:'task',event:'start'},
+            {stage:'download',ok:false,error:'CloudError'},
+            {stage:'attempt',ok:false,error:'CloudError',retry_at:1890000000},
+            {stage:'task',ok:true},
+        ].map(row => JSON.stringify(row)).join('\n'));
+        const {tasks} = api.buildStatus(root, Date.parse('2026-12-05T00:00:00Z'));
+        assert.equal(tasks[0].status, '等待重试');
+        assert.equal(tasks[0].error, 'CloudError');
+        assert.equal(Date.parse(tasks[0].retryAt), 1890000000000);
+    } finally { fs.rmSync(root, { recursive:true, force:true }); }
+});

@@ -41,7 +41,7 @@ class FeatureTests(unittest.TestCase):
                                      screenshot=False, ds_engine='harness', ds_full_access=False,
                                      codex_image_debug=False)
 
-        def answer(route, args, title, images, draft, record, persist, *, account, context):
+        def answer(route, args, title, images, draft, record, persist, *, account, context, attachment_dir):
             draft.parent.mkdir(parents=True, exist_ok=True)
             draft.write_text('<!-- format: general -->\n# 历史\n## 记录\n此前答案是四十二。', encoding='utf8')
             if title in ('FA 3.3 续问', 'FA 3.4 续问'):

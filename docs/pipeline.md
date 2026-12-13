@@ -42,18 +42,20 @@ node pipeline/html2note.js --watch --check-cloud --cloud-title ds      # 只处�
 2. `ensureAuth`：token 剩余 > 5 分钟直接用；否则用 `refreshToken` 续期；再不行用配置里的账号密码登录（凭据只从 `config.json` 或环境变量读，不落日志）；
 3. 在后台标签页打开 HTML，`Emulation.setEmulatedMedia({media:'print'})`，`Page.printToPDF`；
 4. 页数自检：优先按 `.page` 元素个数；没有 `.page` 就按 `break-before: page` 的元素个数（允许 +1 容差）；实际页数**多于**期望只告警，少于期望才失败重试（3 次后放弃，宁可不传）；
-5. 把 PDF 作为 `File` 塞进页面的 `#pdfFileInput`，等缩略图就绪，填标题（默认 `M月D日HH:mm:ss`），点上传，轮询进度到「上传完成」；
-6. 再拉一次笔记列表做差集，确认新笔记的 `fileId`，写入 `uploaded.json`。
+5. 通过页面的 `uploadPdfFile()` 上传本次 PDF，先将分配的笔记 ID 和实际转换的 HTML 哈希写入 `uploaded.json`。部署后请刷新旧的 Toolbox 标签页。
+6. 按这个 ID 回读，确认后再标记完成。登记结果未知时保留同一 ID 待回读。上传期间如果 HTML 有新版本，完成当前版本后继续处理。
 
 ## 云端巡检（`--check-cloud`）
 
-每 `cloud.intervalMs`（默认 30000，挂在 rescan tick 上）执行一轮：
+云端巡检使用独立计时器，`cloud.intervalMs` 默认 10000 毫秒。
 
 - `Notes/GetAll` → 按 `parentId` 过滤（默认根目录，`--cloud-folder` 可指定文件夹名或 `fileId`）→ 再按 `--cloud-title`（默认 `ds`）过滤标题；
-- 用 `fileId` + `title` + `version` 判断「新增 / 标题变化 / 版本变化」，三者都没变就跳过；
-- 命中则 `Resources/GetByFileId` 拿资源清单，逐条下载到 `input/<创建时间>_<标题>_<fileId 前 8 位>/`，写 `resources.json`。
+- 用 `fileId` 和完整标题识别新增或改标题。同 ID 同标题只改内容时跳过。
+- 命中则 `Resources/GetByFileId` 拿资源清单，先在 `input.partial/` 下载并校验图片、整页预览和 PDF。必要素材齐全后再写入 `input/<创建时间>_<标题>_<fileId 前 8 位>/` 并登记已下载。下轮重用已成功的资源，补下失败项。
 
 全过程只发 GET（外加两个鉴权 POST），**不写云端**。
+
+上传和巡检台账采用同目录原子替换。若台账损坏，同步器保留原文件并提示错误。若进程异常终止后遗留 `.lock`，确认锁内 PID 已退出后，可将锁文件移走并重启。
 
 ## 日志样例
 

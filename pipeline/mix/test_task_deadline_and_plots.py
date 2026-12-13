@@ -83,6 +83,43 @@ class TaskStateTests(unittest.TestCase):
             patcher.start()
             self.addCleanup(patcher.stop)
 
+    def test_unexpected_cycle_error_keeps_retry_and_processes_next_note(self):
+        first = note("fault", "1 fixture")
+        second = note("next", "2 fixture")
+        notes = [directory("deepseek"), first, second]
+        client = Client()
+        client.notes = lambda: notes
+        visited = []
+        def download(_client, source, *args, **kwargs):
+            visited.append(source)
+            if source == "fault":
+                raise NameError("test failure")
+            return []
+
+        retry = {}
+        with patch.object(pipeline, "download", side_effect=download), patch.object(pipeline, "make_draft"):
+            self.assertEqual(pipeline.cycle(client, options(), ["deepseek"], notes=notes, retry_after=retry), 1)
+        self.assertEqual(visited, ["fault", "next"])
+        key, task, _ = pipeline.note_revision(self.account, "fault", first["fileName"], "deepseek", {})
+        self.assertEqual(retry[key][1], 60)
+        records = [json.loads(line) for line in (self.root / "logs" / "deepseek" / (task + ".jsonl")).read_text(encoding="utf-8").splitlines()]
+        self.assertEqual((records[-1]["stage"], records[-1]["ok"], records[-1]["outcome"]), ("task", False, "retry_wait"))
+        self.assertEqual(records[-1]["error"], "NameError")
+        self.assertGreater(records[-1]["retry_at"], time.time())
+        self.assertTrue(any(row["stage"] == "unexpected_error" and row["failed_stage"] == "download" for row in records))
+
+    def test_old_task_success_does_not_hide_scheduled_retry_in_cloud_report(self):
+        key, task, _ = pipeline.note_revision(self.account, "legacy-fixture", "3 fixture", "deepseek", {})
+        pipeline.save(self.book, {key: {"route": "deepseek", "task_id": task}})
+        target = self.root / "logs" / "deepseek" / (task + ".jsonl")
+        target.parent.mkdir(parents=True)
+        events = [{"stage": "task", "event": "start"},
+                  {"stage": "attempt", "ok": False, "error": "CloudError", "retry_at": 1890000000},
+                  {"stage": "task", "ok": True}]
+        target.write_text("\n".join(json.dumps(event) for event in events), encoding="utf-8")
+        row, = task_center.snapshot(self.root, self.account, now=1790000000)["tasks"]
+        self.assertEqual((row["status"], row["error"], row["retry_at"]), ("等待重试", "CloudError", 1890000000))
+
     def test_workbuddy_uses_summary_for_numbered_and_unnumbered_uploads(self):
         cases = (
             ('04.1 原题', '04.1 计算位移', False, False),

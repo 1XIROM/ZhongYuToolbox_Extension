@@ -144,8 +144,11 @@ function buildStatus(root, now = Date.now(), limit = 200) {
                     pending.set(eventStage, event);
                 }
                 if (event.ok === true) {
-                    pending.delete(eventStage); error = '';
-                    if (eventStage === 'task') retryAt = null;
+                    pending.delete(eventStage);
+                    if (!(eventStage === 'task' && !event.outcome && retryAt)) {
+                        error = '';
+                        if (eventStage === 'task') retryAt = null;
+                    }
                 }
                 if (event.ok === false) {
                     pending.delete(eventStage);

@@ -12,6 +12,8 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
+import tempfile
 import re
 import time
 from datetime import datetime, timedelta, timezone
@@ -131,25 +133,39 @@ def folder_already_seen(processed: Dict[str, dict], folder: Path, files: List[Pa
     return None
 
 
+def _atomic_json(path: Path, data: dict) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temp = None
+    try:
+        with tempfile.NamedTemporaryFile(mode="w", dir=path.parent, encoding="utf-8", delete=False) as file:
+            temp = Path(file.name)
+            json.dump(data, file, ensure_ascii=False, indent=2)
+            file.flush()
+            os.fsync(file.fileno())
+        os.replace(temp, path)
+    finally:
+        if temp is not None:
+            temp.unlink(missing_ok=True)
+
+
 class Manifest:
     def __init__(self, cfg: Config):
         self.cfg = cfg
 
     def load(self) -> dict:
-        p = self.cfg.manifest
-        if p.exists():
-            try:
-                data = json.loads(p.read_text(encoding="utf-8"))
-                data.setdefault("processed", {})
-                return data
-            except Exception:
-                return {"processed": {}}
-        return {"processed": {}}
+        path = self.cfg.manifest
+        try:
+            data = json.loads(path.read_text(encoding="utf-8-sig"))
+        except FileNotFoundError:
+            return {"processed": {}}
+        except (ValueError, UnicodeError) as exc:
+            raise ValueError(f"队列状态损坏，已保留原文件：{path}") from exc
+        if not isinstance(data, dict) or not isinstance(data.get("processed"), dict):
+            raise ValueError(f"队列状态结构无效，已保留原文件：{path}")
+        return data
 
     def save(self, data: dict) -> None:
-        self.cfg.state_dir.mkdir(parents=True, exist_ok=True)
-        self.cfg.manifest.write_text(
-            json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+        _atomic_json(self.cfg.manifest, data)
 
 
 def input_folders(cfg: Config) -> List[Path]:
@@ -197,12 +213,19 @@ def _record_paths(cfg: Config, label: str) -> dict:
     }
 
 
+def _manifest_status(record: dict) -> str:
+    if record.get("skipped"):
+        return "skipped"
+    return "done" if record.get("status") == "done" else "queued"
+
+
 def scan(cfg: Config) -> List[dict]:
     """扫描新增任务；返回本次新增的队列记录（已写入 queue/*.json）。"""
     mf = Manifest(cfg)
     data = mf.load()
     cfg.queue.mkdir(parents=True, exist_ok=True)
     added: List[dict] = []
+    changed = False
 
     for d in input_folders(cfg):
         info = collect_folder(d)
@@ -234,13 +257,20 @@ def scan(cfg: Config) -> List[dict]:
             "pdf_files": [cfg.rel(p) for p in info["pdfs"]],
             **_record_paths(cfg, label),
         }
-        qf.write_text(json.dumps(record, ensure_ascii=False, indent=2), encoding="utf-8")
+        if qf.exists():  # Preserve a record committed before a previous manifest write was interrupted.
+            record = json.loads(qf.read_text(encoding="utf-8"))
+            if record.get("sha256") != key:
+                raise ValueError(f"队列记录与素材指纹不匹配：{qf}")
+        else:
+            _atomic_json(qf, record)
         data["processed"][key] = {
             "file": cfg.rel(d), "kind": "folder", "sha256": key,
-            "first_seen": record["detected_at"], "status": "queued",
+            "first_seen": record["detected_at"], "status": _manifest_status(record),
             "queue": cfg.rel(qf),
         }
-        added.append(record)
+        changed = True
+        if record.get("status") == "pending_answer":
+            added.append(record)
 
     pdfs = sorted(cfg.input_dir.glob("*.pdf")) if cfg.input_dir.exists() else []
     for p in pdfs:
@@ -258,15 +288,22 @@ def scan(cfg: Config) -> List[dict]:
             "pdf_files": [cfg.rel(p)],
             **_record_paths(cfg, label),
         }
-        qf.write_text(json.dumps(record, ensure_ascii=False, indent=2), encoding="utf-8")
+        if qf.exists():  # Preserve a record committed before a previous manifest write was interrupted.
+            record = json.loads(qf.read_text(encoding="utf-8"))
+            if record.get("sha256") != key:
+                raise ValueError(f"队列记录与素材指纹不匹配：{qf}")
+        else:
+            _atomic_json(qf, record)
         data["processed"][key] = {
             "file": cfg.rel(p), "kind": "file", "sha256": key,
-            "first_seen": record["detected_at"], "status": "queued",
+            "first_seen": record["detected_at"], "status": _manifest_status(record),
             "queue": cfg.rel(qf),
         }
-        added.append(record)
+        changed = True
+        if record.get("status") == "pending_answer":
+            added.append(record)
 
-    if added:
+    if changed:
         mf.save(data)
     return added
 
@@ -333,9 +370,8 @@ def load_record(cfg: Config, queue_path) -> Optional[dict]:
 
 
 def save_record(cfg: Config, rec: dict) -> None:
-    qf = Path(rec.pop("_queue_file"))
-    qf.write_text(json.dumps(rec, ensure_ascii=False, indent=2), encoding="utf-8")
-    rec["_queue_file"] = str(qf)
+    qf = Path(rec["_queue_file"])
+    _atomic_json(qf, {key: value for key, value in rec.items() if key != "_queue_file"})
 
 
 def mark_done(cfg: Config, queue_path, md: Optional[str], html: Optional[str],
@@ -347,6 +383,8 @@ def mark_done(cfg: Config, queue_path, md: Optional[str], html: Optional[str],
         rec = load_record(cfg, queue_path)
         if rec is None:
             return None
+        mf = Manifest(cfg)
+        data = mf.load()
         rec["status"] = "done"
         rec["finished_at"] = now()
         if md:
@@ -363,8 +401,6 @@ def mark_done(cfg: Config, queue_path, md: Optional[str], html: Optional[str],
             rec.pop("skipped", None)
             rec.pop("skip_reason", None)
         save_record(cfg, rec)
-        mf = Manifest(cfg)
-        data = mf.load()
         key = rec.get("sha256")
         if key in data["processed"]:
             data["processed"][key]["status"] = "done"
@@ -381,13 +417,13 @@ def mark_skip(cfg: Config, queue_path, reason: str) -> Optional[dict]:
         rec = load_record(cfg, queue_path)
         if rec is None:
             return None
+        mf = Manifest(cfg)
+        data = mf.load()
         rec["status"] = "done"
         rec["skipped"] = True
         rec["skip_reason"] = reason
         rec["finished_at"] = now()
         save_record(cfg, rec)
-        mf = Manifest(cfg)
-        data = mf.load()
         key = rec.get("sha256")
         if key in data["processed"]:
             data["processed"][key]["status"] = "skipped"

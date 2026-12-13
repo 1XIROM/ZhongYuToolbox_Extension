@@ -228,9 +228,9 @@ async function fetchViaProxy(url, opts) {
 // 有 pdf.js 就本地渲染：不联网、没有 CORS 问题，file:// 打开也能用；
 // 只有拿不到 pdf.js 时才退回服务端 pdf2img（那条路依赖同源/本地代理取图）。
 
-async function convertPdfToImages(pdfFile, onProgress, autoRotate) {
+async function convertPdfToImages(pdfFile, onProgress, autoRotate, rotation) {
     if (window.pdfjsLib && typeof window.pdfjsLib.getDocument === 'function') {
-        return await renderPdfLocally(pdfFile, onProgress, autoRotate);
+        return await renderPdfLocally(pdfFile, onProgress, autoRotate, rotation);
     }
     // 服务端转换（pdf2img）拿不到页面朝向控制，autoRotate 在本地渲染链路才生效
     return await convertPdfToImagesServer(pdfFile, onProgress);
@@ -406,9 +406,9 @@ async function onPdfFillRotateToggle() {
 }
 
 // 先按内容朝向判（内容侧躺才转正），再叠加「填充优先」策略
-async function decidePageRotation(page, w, h, autoRotate, baseRot) {
+async function decidePageRotation(page, w, h, autoRotate, baseRot, fillRotate = isFillRotateOn()) {
     var rot = await pickPageRotation(page, w, h, autoRotate, baseRot);
-    if (!rot && isFillRotateOn()) rot = fillRotateDecision(w, h);
+    if (!rot && fillRotate) rot = fillRotateDecision(w, h);
     return rot;
 }
 
@@ -455,6 +455,16 @@ function withTimeout(promise, ms, what) {
 var PDF_ROT_MAX_PAGES = 40;      // 缩略图最多给多少页（再多就没法一屏翻了）
 var PDF_ROT_THUMB_HEIGHT = 88;   // 缩略图高度（px）
 var pdfRotState = null;          // { file, total, doc, auto:[], angles:[], thumbs:[] }
+let pdfSelection = 0;
+let pdfRotationRequest = 0;
+let pdfSelectionReady = false;
+let pdfUploadBusy = false;
+
+function syncPdfUploadButton() {
+    const button = document.getElementById("btnUploadPdf");
+    if (button) button.disabled = pdfUploadBusy || pdfRotBusy || !pdfSelectionReady;
+}
+
 var pdfRotBusy = false;          // 同一页并发 render 会被 pdf.js 拒绝，串行化
 
 function disposePdfRotState() {
@@ -471,8 +481,15 @@ function disposePdfRotState() {
 }
 
 async function preparePdfRotation(file) {
+    const request = ++pdfRotationRequest;
+    pdfSelectionReady = false;
+    syncPdfUploadButton();
     disposePdfRotState();
-    if (!file || !window.pdfjsLib) return null;
+    if (!file || !window.pdfjsLib) {
+        pdfSelectionReady = !!file;
+        syncPdfUploadButton();
+        return null;
+    }
     var panel = document.getElementById('pdfRotPanel');
     var status = document.getElementById('pdfRotStatus');
     if (panel) panel.style.display = '';
@@ -484,6 +501,10 @@ async function preparePdfRotation(file) {
             isEvalSupported: false,
             useWorkerFetch: false
         }).promise, PDF_RENDER_TIMEOUT_MS, '打开 PDF ');
+        if (request !== pdfRotationRequest) {
+            await doc.destroy();
+            return null;
+        }
         var shown = Math.min(doc.numPages, PDF_ROT_MAX_PAGES);
         var st = {
             file: file,
@@ -502,6 +523,7 @@ async function preparePdfRotation(file) {
             st.auto[i] = await decidePageRotation(page, raw.width, raw.height, autoOn, baseRot);
             st.angles[i] = st.auto[i];
             st.thumbs[i] = await renderPdfThumb(page, baseRot, st.angles[i]);
+            if (request !== pdfRotationRequest) return null;
             if (status) status.textContent = '正在生成页面缩略图... ' + (i + 1) + '/' + shown;
         }
         renderPdfRotStrip();
@@ -512,9 +534,16 @@ async function preparePdfRotation(file) {
         }
         return st;
     } catch (e) {
+        if (request !== pdfRotationRequest) return null;
+        disposePdfRotState();
         if (status) status.textContent = '缩略图生成失败：' + (e && e.message ? e.message : e);
         console.warn('[pdf-rot]', e);
         return null;
+    } finally {
+        if (request === pdfRotationRequest) {
+            pdfSelectionReady = currentPdfFile === file;
+            syncPdfUploadButton();
+        }
     }
 }
 
@@ -559,69 +588,53 @@ function renderPdfRotStrip() {
     strip.innerHTML = html;
 }
 
-async function rotatePdfPage(index, delta) {
-    if (!pdfRotState || !pdfRotState.angles.length) return;
-    if (index < 0 || index >= pdfRotState.angles.length) return;
-    if (pdfRotBusy) return;                      // 连点时不并发渲染同一文档
-    var next = ((pdfRotState.angles[index] + (delta || 0)) % 360 + 360) % 360;
-    pdfRotState.angles[index] = next;
+async function updatePdfRotations(indices, transform) {
+    const state = pdfRotState;
+    if (!state || !pdfSelectionReady || pdfRotBusy) return;
     pdfRotBusy = true;
+    syncPdfUploadButton();
     try {
-        var page = await pdfRotState.doc.getPage(index + 1);
-        var baseRot = (typeof page.rotate === 'number') ? page.rotate : 0;
-        pdfRotState.thumbs[index] = await renderPdfThumb(page, baseRot, next);
-    } catch (e) {
-        console.warn('[pdf-rot]', e);
+        for (const index of indices) {
+            if (pdfRotState !== state || index < 0 || index >= state.angles.length) break;
+            const angle = transform(state, index);
+            try {
+                const page = await state.doc.getPage(index + 1);
+                const base = typeof page.rotate === 'number' ? page.rotate : 0;
+                const thumbnail = await renderPdfThumb(page, base, angle);
+                if (pdfRotState !== state) break;
+                state.angles[index] = angle;
+                state.thumbs[index] = thumbnail;
+            } catch (error) {
+                if (pdfRotState === state) console.warn('[pdf-rot]', error);
+            }
+        }
+        if (pdfRotState === state) renderPdfRotStrip();
     } finally {
         pdfRotBusy = false;
+        syncPdfUploadButton();
     }
-    renderPdfRotStrip();
+}
+
+function rotatePdfPage(index, delta) {
+    return updatePdfRotations([index], (state, i) => ((state.angles[i] + (delta || 0)) % 360 + 360) % 360);
 }
 
 function rotateAllPdfPages(delta) {
-    if (!pdfRotState || !pdfRotState.angles.length) return;
-    if (pdfRotBusy) return;
-    pdfRotBusy = true;
-    (async function () {
-        for (var i = 0; i < pdfRotState.angles.length; i++) {
-            pdfRotState.angles[i] = ((pdfRotState.angles[i] + (delta || 0)) % 360 + 360) % 360;
-            try {
-                var page = await pdfRotState.doc.getPage(i + 1);
-                var baseRot = (typeof page.rotate === 'number') ? page.rotate : 0;
-                pdfRotState.thumbs[i] = await renderPdfThumb(page, baseRot, pdfRotState.angles[i]);
-            } catch (e) { /* 单页失败不影响其它页 */ }
-        }
-        pdfRotBusy = false;
-        renderPdfRotStrip();
-    })().catch(function () { pdfRotBusy = false; });
+    return updatePdfRotations(pdfRotState?.angles.keys() || [],
+        (state, i) => ((state.angles[i] + (delta || 0)) % 360 + 360) % 360);
 }
 
 function resetPdfPageRotations() {
-    if (!pdfRotState) return;
-    if (pdfRotBusy) return;
-    pdfRotBusy = true;
-    (async function () {
-        for (var i = 0; i < pdfRotState.angles.length; i++) {
-            pdfRotState.angles[i] = pdfRotState.auto[i] || 0;
-            try {
-                var page = await pdfRotState.doc.getPage(i + 1);
-                var baseRot = (typeof page.rotate === 'number') ? page.rotate : 0;
-                pdfRotState.thumbs[i] = await renderPdfThumb(page, baseRot, pdfRotState.angles[i]);
-            } catch (e) { /* ignore */ }
-        }
-        pdfRotBusy = false;
-        renderPdfRotStrip();
-    })().catch(function () { pdfRotBusy = false; });
+    return updatePdfRotations(pdfRotState?.angles.keys() || [], (state, i) => state.auto[i] || 0);
 }
 
-// 上传时取该页角度：用户手动调过就用用户的，否则返回 null 走自动判定
 function manualRotationFor(pageNum, pdfFile) {
     if (!pdfRotState || pdfRotState.file !== pdfFile) return null;
     var a = pdfRotState.angles[pageNum - 1];
     return (typeof a === 'number') ? a : null;
 }
 
-async function renderPdfLocally(pdfFile, onProgress, autoRotate) {
+async function renderPdfLocally(pdfFile, onProgress, autoRotate, rotation) {
     if (autoRotate === undefined) autoRotate = true;
     var data = await pdfFile.arrayBuffer();
     var pdf = await withTimeout(window.pdfjsLib.getDocument({
@@ -652,9 +665,9 @@ async function renderPdfLocally(pdfFile, onProgress, autoRotate) {
             // 自动旋转：raw 已经包含 PDF 自带的 /Rotate，这里按内容判朝向，只叠加 0/90/180/270
             var baseRot = (typeof page.rotate === 'number') ? page.rotate : 0;
             // 用户在上传面板里逐页调过的角度优先；没调过才用自动判定
-            var extraRot = manualRotationFor(p, pdfFile);
+            var extraRot = rotation ? (rotation.angles[p - 1] ?? null) : manualRotationFor(p, pdfFile);
             if (extraRot === null) {
-                extraRot = await decidePageRotation(page, raw.width, raw.height, autoRotate, baseRot);
+                extraRot = await decidePageRotation(page, raw.width, raw.height, autoRotate, baseRot, rotation?.fillRotate);
             }
             // 转 90/270 时长宽互换，缩放比例要按转完之后的方向算，否则页面会缩得很小
             var fitW = (extraRot % 180) ? raw.height : raw.width;
@@ -947,6 +960,14 @@ var PDF_MAX_BYTES = 50 * 1024 * 1024;
 
 async function handlePdfSelect(event) {
     var file = event.target.files[0];
+    const selection = ++pdfSelection;
+    ++pdfRotationRequest;
+    pdfSelectionReady = false;
+    currentPdfFile = null;
+    disposePdfRotState();
+    syncPdfUploadButton();
+    const info = document.getElementById('pdfFileInfo');
+    if (info) info.replaceChildren();
     if (!file) return;
 
     // 被拒时清空 input：否则再次选同一个文件不会触发 change，用户会以为界面卡死
@@ -963,7 +984,9 @@ async function handlePdfSelect(event) {
 
     // 名字/类型像 PDF 但内容不是 → 给可操作的提示；完全不像 → 只说选错格式
     var byName = /\.pdf$/i.test(file.name) || String(file.type || '').toLowerCase().indexOf('pdf') >= 0;
-    if (!(await looksLikePdf(file))) {
+    const validPdf = await looksLikePdf(file);
+    if (selection !== pdfSelection) return;
+    if (!validPdf) {
         return reject(byName
             ? '这个文件不是有效的 PDF（常见于把 Word / 图片直接改名成 .pdf）。请用「另存为 PDF」或「打印 → 另存为 PDF」重新导出后再上传。'
             : '请选择 PDF 文件');
@@ -976,7 +999,7 @@ async function handlePdfSelect(event) {
     }
     var fileInfo = document.getElementById('pdfFileInfo');
     if (fileInfo) {
-        fileInfo.innerHTML = '<div class="alert alert-info mt-2"><strong>已选择：</strong>' + file.name + '<br><strong>大小：</strong>' + formatFileSize(file.size) + '</div>';
+        fileInfo.textContent = '已选择：' + file.name + '（' + formatFileSize(file.size) + '）';
     }
     // 生成逐页缩略图：自动判定只给默认角度，用户可以在上传前逐页改
     try {
@@ -1008,33 +1031,45 @@ async function getUserId() {
 // ==================== 主流程 ====================
 
 async function uploadPdfAsNote() {
-    if (!currentPdfFile) { swal('请先选择PDF文件'); return; }
+    if (!pdfSelectionReady || pdfRotBusy) { swal('请先选择 PDF 并等待预览就绪'); return; }
+    const result = await uploadPdfFile(currentPdfFile, document.getElementById('pdfNoteName').value.trim(),
+        generateCustomFileId(), pdfRotState?.file === currentPdfFile ? [...pdfRotState.angles] : []);
+    if (!result.ok) swal('失败', result.error, 'error');
+    else swal('成功', '笔记"' + result.title + '"已保存，共 ' + result.pages + ' 页', 'success');
+    return result;
+}
 
-    var noteName = document.getElementById('pdfNoteName').value.trim();
-    if (!noteName) { swal('请输入笔记名称'); return; }
-
-    var token = localStorage.getItem('token');
-    if (!token) { swal('请先登录'); return; }
-    if (!isTokenValid()) { swal('登录已过期，请重新登录'); return; }
-
+// Both the button and CDP upload use this entry point. Each call owns its file and pages.
+async function uploadPdfFile(file, noteName, customFileId, angles = []) {
+    if (pdfUploadBusy) return {ok: false, error: '已有 PDF 正在上传'};
+    if (!file || !noteName) return {ok: false, error: '请选择 PDF 并输入笔记名称'};
+    if (typeof customFileId !== 'string' || !/^[\w-]{8,100}$/.test(customFileId)) {
+        return {ok: false, error: '笔记 ID 无效'};
+    }
+    if (!localStorage.getItem('token') || !isTokenValid()) {
+        return {ok: false, error: '请先登录，或重新登录后再上传'};
+    }
+    pdfUploadBusy = true;
+    syncPdfUploadButton();
+    const rotation = {angles: [...angles], fillRotate: isFillRotateOn()};
+    const autoRotate = isAutoRotateOn();
+    let registrationStarted = false;
     try {
         // 步骤1：加载模板文件
         updatePdfProgress(5, '正在加载模板文件...');
         var templates = await loadTemplateFiles();
 
         // 步骤2：PDF转图片
-        var autoRotate = isAutoRotateOn();
         updatePdfProgress(15, autoRotate ? '正在转换PDF（自动旋转已开启）...' : '正在转换PDF...');
-        pdfImages = await convertPdfToImages(currentPdfFile, function(p, c, t) {
+        const pages = await convertPdfToImages(file, function(p, c, t) {
             updatePdfProgress(15 + p * 30, '转换PDF：第 ' + c + '/' + t + ' 页');
-        }, autoRotate);
-        if (pdfImages.rotatedPages && pdfImages.rotatedPages.length) {
-            updatePdfProgress(46, '已旋转 ' + pdfImages.rotatedPages.length + ' 页：第 '
-                + pdfImages.rotatedPages.join('、') + ' 页');
+        }, autoRotate, rotation);
+        if (pages.rotatedPages && pages.rotatedPages.length) {
+            updatePdfProgress(46, '已旋转 ' + pages.rotatedPages.length + ' 页：第 '
+                + pages.rotatedPages.join('、') + ' 页');
         }
 
         var userId = await getUserId();
-        var customFileId = generateCustomFileId();
         var todayStr = new Date().toISOString().slice(0, 10).replace(/-/g, '');
         var timestamp = new Date().toLocaleString('zh-CN', {
             year: 'numeric', month: '2-digit', day: '2-digit',
@@ -1072,13 +1107,13 @@ async function uploadPdfAsNote() {
         // 用该页的 PNG 渲染结果，md5 也按该页实际内容算。
         var shotMd5 = null;
 
-        for (var pageIndex = 0; pageIndex < pdfImages.length; pageIndex++) {
+        for (var pageIndex = 0; pageIndex < pages.length; pageIndex++) {
             var pageHash = generatePageHash();
             var pageBase = '/storage/emulated/0/Android/data/com.friday.cloudsnote/userNote/' + userId + '/note/' + customFileId + '/' + pageHash;
 
             // 上传当前页图片（webp 格式，文件名固定）
             var imgFilename = pageHash + '/' + NOTE_PAGE_IMAGE;
-            var imgBlob = pdfImages[pageIndex].blob;
+            var imgBlob = pages[pageIndex].blob;
 
             // 每页先按当页图片改写模板里的 SHA-256 摘要链，再上传模板。
             // 改的是这一页的副本，不会污染缓存中的出厂模板。
@@ -1101,7 +1136,7 @@ async function uploadPdfAsNote() {
             }
 
             // 缩略图：每页都用自己的真实渲染结果；<uuid>/ 下与页目录根各一份。
-            var shotBlob = pdfImages[pageIndex].pngBlob || null;
+            var shotBlob = pages[pageIndex].pngBlob || null;
             if (!shotBlob) {
                 try { shotBlob = await toPngBlob(imgBlob); } catch (e) { shotBlob = null; }
             }
@@ -1112,8 +1147,8 @@ async function uploadPdfAsNote() {
             pageUploads.push({ path: pageHash + '/' + NOTE_TEMPLATE_UUID + '/screenshot.png', blob: shotBlob });
             pageUploads.push({ path: pageHash + '/screenshot.png', blob: shotBlob });
 
-            updatePdfProgress(65 + (pageIndex / Math.max(1, pdfImages.length)) * 15,
-                '正在上传第 ' + (pageIndex + 1) + '/' + pdfImages.length + ' 页（' + pageUploads.length + ' 个对象）...');
+            updatePdfProgress(65 + (pageIndex / Math.max(1, pages.length)) * 15,
+                '正在上传第 ' + (pageIndex + 1) + '/' + pages.length + ' 页（' + pageUploads.length + ' 个对象）...');
             await uploadMany(pageUploads, userId, customFileId);
 
             // 9 条资源行，与应用版一致：id 是 App 本地路径、ossImageUrl 是 OSS 路径、
@@ -1148,8 +1183,8 @@ async function uploadPdfAsNote() {
                 });
             }
 
-            updatePdfProgress(65 + (pageIndex + 1) / pdfImages.length * 25,
-                '已上传第 ' + (pageIndex + 1) + '/' + pdfImages.length + ' 页');
+            updatePdfProgress(65 + (pageIndex + 1) / pages.length * 25,
+                '已上传第 ' + (pageIndex + 1) + '/' + pages.length + ' 页');
         }
 
         // 步骤5：保存资源
@@ -1158,15 +1193,19 @@ async function uploadPdfAsNote() {
 
         // 步骤6：保存笔记
         updatePdfProgress(97, '正在保存笔记...');
+        registrationStarted = true;
         await saveNote(userId, customFileId, noteName, todayStr, ossRoot);
 
         updatePdfProgress(100, '上传完成！');
-        swal('成功', '笔记"' + noteName + '"已保存，共 ' + pdfImages.length + ' 页', 'success');
-
+        pdfImages = pages;
+        return {ok: true, fileId: customFileId, pages: pages.length, title: noteName};
     } catch (error) {
         console.error(error);
         updatePdfProgress(0, '失败：' + error.message);
-        swal('失败', error.message, 'error');
+        return {ok: false, pending: registrationStarted, error: error.message};
+    } finally {
+        pdfUploadBusy = false;
+        syncPdfUploadButton();
     }
 }
 

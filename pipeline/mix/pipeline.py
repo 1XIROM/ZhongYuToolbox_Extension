@@ -26,6 +26,7 @@ import desktop_capture
 import diagram_render
 import debug_image
 import native_note
+import note_text
 import plot_render
 import task_deadline
 import question_context
@@ -230,8 +231,43 @@ def download(client, fid, directory, *, strict=False):
                          r.get("resourceType"), r.get("ossImageUrl"), r.get("wasDeleted")) for r in rows])
     if len(rows) > 2000:
         raise CloudError("Cloud note contains more than 2,000 resources", diagnostic="resource_count_limit")
-    expected_count = sum(str(row.get("resourceType")) in ("0", "2") and not row.get("wasDeleted") for row in rows)
-    if isinstance(cached, dict) and cached.get("signature") == signature:
+    native_bytes = 0
+    native_requests = 0
+
+    def read_native_resource(row):
+        nonlocal native_bytes, native_requests
+        if native_bytes >= 32 << 20 or native_requests >= 100:
+            raise ValueError("Native note download budget exhausted")
+        native_requests += 1
+        try:
+            data = request(oss_url(row.get("ossImageUrl") or ""),
+                           limit=min(note_text.MAX_BYTES, (32 << 20) - native_bytes), timeout=12)
+        except (CloudError, OSError) as exc:
+            raise ValueError("Native note resource unavailable") from exc
+        native_bytes += len(data)
+        if row.get("md5") and native_note.md5(data) != str(row["md5"]).upper():
+            raise ValueError("Native note checksum mismatch")
+        return data
+
+    cache_current = (isinstance(cached, dict) and cached.get("signature") == signature
+                     and cached.get("native_text_schema") == note_text.SCHEMA
+                     and isinstance(cached.get("native_text"), list)
+                     and isinstance(cached.get("text_only_pages"), list)
+                     and all(type(page) is int for page in cached["text_only_pages"]))
+    if cache_current:
+        text_pages = cached["native_text"]
+        text_only = set(cached["text_only_pages"])
+    else:
+        text_pages, text_only, failed = note_text.extract(rows, _safe_page, read_native_resource)
+        task_log.write("native_text", text_pages=len(text_pages), text_only_pages=len(text_only),
+                       fallback_pages=failed)
+
+    def expected(row):
+        kind = str(row.get("resourceType"))
+        return not row.get("wasDeleted") and (kind == "0" or (kind == "2" and _safe_page(row) not in text_only))
+
+    expected_count = sum(expected(row) for row in rows)
+    if cache_current:
         names = cached.get("files")
         if isinstance(names, list) and all(isinstance(f, str) and Path(f).name == f
                                            and (directory / f).is_file() for f in names):
@@ -254,8 +290,12 @@ def download(client, fid, directory, *, strict=False):
     for index, row in enumerate(rows):
         kind = str(row.get("resourceType"))
         page = _safe_page(row)
-        expected_image = kind in ("0", "2") and not row.get("wasDeleted")
+        expected_image = expected(row)
         if not expected_image or not row.get("ossImageUrl"):
+            if kind == "2" and page in text_only and not row.get("wasDeleted"):
+                task_log.write("resource_skip", resource_index=index, page=page,
+                               resource_type=kind, reason="native_text_only")
+                continue
             task_log.write("resource_skip", resource_index=index, page=page,
                            resource_type=kind[:16], deleted=bool(row.get("wasDeleted")),
                            has_storage_url=bool(row.get("ossImageUrl")))
@@ -309,8 +349,10 @@ def download(client, fid, directory, *, strict=False):
                 attachments.append(dict(name=name, page=page, index=index, kind=kind, bytes=len(data),
                                         sha256=hashlib.sha256(data).hexdigest()))
     task_log.write("resource_summary", resource_count=len(rows), expected_count=expected_count,
-                   downloaded_count=downloaded, accepted_count=len(files), total_bytes=total_bytes)
-    manifest = {"signature": signature, "files": files}
+                   downloaded_count=downloaded, accepted_count=len(files), total_bytes=total_bytes,
+                   text_only_pages=len(text_only))
+    manifest = {"signature": signature, "files": files, "native_text_schema": note_text.SCHEMA,
+                "native_text": text_pages, "text_only_pages": sorted(text_only)}
     if strict:
         manifest.update(attachment_schema=1, expected_count=expected_count, attachments=attachments)
     save(ready, manifest)
@@ -541,7 +583,7 @@ def run_codex(args, prompt, images, destination, cwd, record, persist, *, attach
             lines.append(f"{index}. Page {row['page'] + 1}, {kind} ({row['name']})")
         if not items:
             lines.append("This note has no image attachments. Do not infer image contents.")
-        prompt = "\n".join(lines) + "\n\n" + prompt
+        prompt = "\n".join(lines) + "\n\n" + prompt + note_text.prompt(manifest.get("native_text"))
     last = destination.with_suffix(".last.txt")
     last.unlink(missing_ok=True)
     cmd = [program("codex"), "exec", "--skip-git-repo-check", "--ephemeral",
@@ -690,8 +732,12 @@ def make_draft(route, args, title, images, draft, record, persist, *, account=No
         if not pending.exists():
             template = (ROOT / "prompts" / "WorkBuddy.md").read_text(encoding="utf-8-sig")
             paths = {"title": json.dumps(title, ensure_ascii=False),
-                     "source_dir": str(draft.parents[2] / "input" / "workbuddy" / draft.stem), "draft": str(draft)}
-            message = re.sub(r"\{(title|source_dir|draft)\}", lambda m: paths[m[1]], template)
+                     "source_dir": str(attachment_dir or draft.parents[2] / "input" / "workbuddy" / draft.stem),
+                     "draft": str(draft)}
+            manifest = load(Path(paths["source_dir"]) / "resources.json", {})
+            paths["attachments"] = "、".join(p.name for p in images) or "无"
+            message = (re.sub(r"\{(title|source_dir|draft|attachments)\}", lambda m: paths[m[1]], template).rstrip()
+                       + note_text.prompt(manifest.get("native_text")) + "\n")
             tmp = pending.with_suffix(".tmp")
             tmp.write_text(message, encoding="utf-8")
             tmp.replace(pending)
@@ -721,6 +767,9 @@ def make_draft(route, args, title, images, draft, record, persist, *, account=No
         instruction = f"启动端设定的运行模式：{mode}。\n\n" + instruction
     paths = "\n".join(str(p) for p in images) if route != "codex" else ""
     prompt = instruction + paths + "\n\n" + rules + "\n\n" + diagram_rules
+    if route != "codex" and attachment_dir is not None:
+        manifest = load(attachment_dir / "resources.json", {})
+        prompt += note_text.prompt(manifest.get("native_text"))
     if auto_image:
         prompt += "\n\n" + prompt_section("Codex", "自动生图")
     if context:
@@ -736,7 +785,7 @@ def make_draft(route, args, title, images, draft, record, persist, *, account=No
     elif harness:
         prompt = prompt_section("DeepSeek", "Harness 读图") + "\n\n" + prompt
         permission = "danger-full-access" if deepseek_fa else "workspace-write"
-        text = run_harness(args, prompt, images[0].parent if images else draft.parent, record, persist,
+        text = run_harness(args, prompt, attachment_dir or (images[0].parent if images else draft.parent), record, persist,
                            permission=permission)
     else:
         sys.path.insert(0, str(OLD / "tools" / "answer-pipeline" / "src"))
@@ -1389,7 +1438,8 @@ def cycle(client, args, routes, *, notes=None, stopped=None, retry_after=None, p
         deadline = task_deadline.budget(entry, task_limit) if route != "workbuddy" else None
         persist()
         with task_deadline.scope(deadline), task_log.task_log(
-                ROOT / "logs" / route / (suffix + ".jsonl"), suffix, entry["attempts"]):
+                ROOT / "logs" / route / (suffix + ".jsonl"), suffix, entry["attempts"]) as outcome:
+            outcome["outcome"] = "handled"
             try:
                 task_deadline.remaining()
                 if draft_error:
@@ -1423,6 +1473,7 @@ def cycle(client, args, routes, *, notes=None, stopped=None, retry_after=None, p
                     break
                 if not html.exists():
                     if route == "workbuddy" and draft.exists() and draft.stat().st_size == 0:
+                        outcome["outcome"] = "waiting_workbuddy"
                         continue
                     if not draft.is_file() and not args.run:
                         continue
@@ -1450,8 +1501,10 @@ def cycle(client, args, routes, *, notes=None, stopped=None, retry_after=None, p
                         context = question_context.context(current_context, source, parent, title) if route != "workbuddy" else ""
                         with task_log.step("draft"):
                             make_draft(route, args, title, files, draft, entry, persist, account=account, context=context,
-                                       **({"attachment_dir": folder} if route == "codex" else {}))
+                                       attachment_dir=folder)
                     if not draft.is_file():
+                        if route == "workbuddy":
+                            outcome["outcome"] = "waiting_workbuddy"
                         count += 1
                         continue
                     if route == "codex":
@@ -1508,6 +1561,7 @@ def cycle(client, args, routes, *, notes=None, stopped=None, retry_after=None, p
                         pdf = html.with_suffix(".pdf")
                         if pdf_jobs is not None:
                             if not pdf_jobs.ready(html, pdf):
+                                outcome["outcome"] = "waiting_pdf"
                                 entry["last_stage"] = "pdf"
                                 persist()
                                 continue
@@ -1537,39 +1591,35 @@ def cycle(client, args, routes, *, notes=None, stopped=None, retry_after=None, p
             except AuthError:
                 raise
             except task_deadline.Expired as exc:
+                outcome.update(ok=False, outcome="timed_out", error="TaskTimeout")
                 stop_expired(entry, persist, route, suffix, stage=exc.stage)
                 failed = True
-            except (CloudError, OSError, subprocess.SubprocessError, ValueError) as exc:
-                failed = True
-                if entry.get("deadline_at", float("inf")) <= time.time():
-                    stop_expired(entry, persist, route, suffix, stage=getattr(exc, "task_stage", ""))
-                    continue
-                if entry.get("deadline_at"):
-                    entry["last_stage"] = getattr(exc, "task_stage", "") or "retry_wait"
-                    persist()
-                message = str(exc) if isinstance(exc, CloudError) else type(exc).__name__
-                if retry_after is not None:
-                    _, previous = retry_after.get(key, (0, 0))
-                    delay = min(900, 2 * previous) if previous else 60
-                    retry_after[key] = (time.monotonic() + delay, delay)
-                    message += f"（{delay} 秒后重试）"
-                retry_seconds = retry_after.get(key, (0, None))[1] if retry_after is not None else None
-                task_log.write("attempt", ok=False, route=route, error=type(exc).__name__,
-                               status=getattr(exc, "status", None), diagnostic=getattr(exc, "diagnostic", None),
-                               retry_seconds=retry_seconds,
-                               retry_at=int(time.time()) + retry_seconds if retry_seconds is not None else None)
-                print(f"[{route}] {suffix}: {message}")
             except Exception as exc:
                 failed = True
-                entry["last_stage"] = getattr(exc, "task_stage", "unexpected_error") or "unexpected_error"
-                persist()
-                task_log.write("unexpected_error", ok=False, error=type(exc).__name__,
-                               route=route, source_id=source, stage=entry["last_stage"])
+                stage = getattr(exc, "task_stage", "")
+                if entry.get("deadline_at", float("inf")) <= time.time():
+                    outcome.update(ok=False, outcome="timed_out", error="TaskTimeout")
+                    stop_expired(entry, persist, route, suffix, stage=stage)
+                    continue
+                expected = isinstance(exc, (CloudError, OSError, subprocess.SubprocessError, ValueError))
+                entry["last_stage"] = stage or ("retry_wait" if expected else "unexpected_error")
+                delay = None
                 if retry_after is not None:
                     _, previous = retry_after.get(key, (0, 0))
                     delay = min(900, 2 * previous) if previous else 60
                     retry_after[key] = (time.monotonic() + delay, delay)
-                print(f"[{route}] unexpected task error {type(exc).__name__}", file=sys.stderr, flush=True)
+                outcome.update(ok=False, outcome="retry_wait" if delay else "failed", error=type(exc).__name__,
+                               retry_at=int(time.time()) + delay if delay else None,
+                               failed_stage=entry["last_stage"])
+                persist()
+                task_log.write("attempt" if expected else "unexpected_error", route=route, source_id=source,
+                               status=getattr(exc, "status", None), diagnostic=getattr(exc, "diagnostic", None),
+                               retry_seconds=delay, ok=False, error=outcome["error"],
+                               retry_at=outcome["retry_at"], failed_stage=entry["last_stage"])
+                message = str(exc) if isinstance(exc, CloudError) else type(exc).__name__
+                if delay:
+                    message += f"（{delay} 秒后重试）"
+                print(f"[{route}] {suffix}: {message}", file=sys.stderr, flush=True)
     return int(failed)
 
 

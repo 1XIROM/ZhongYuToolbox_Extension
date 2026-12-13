@@ -6,6 +6,7 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from answer_pipeline import queue as q
 from answer_pipeline.check import publish
@@ -49,6 +50,27 @@ class Base(unittest.TestCase):
 
 
 class TestScan(Base):
+    def test_corrupt_manifest_is_kept_and_scan_stops(self):
+        self.task()
+        self.cfg.manifest.write_text('{"processed":', encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "已保留"):
+            q.scan_locked(self.cfg)
+        self.assertEqual(self.cfg.manifest.read_text(encoding="utf-8"), '{"processed":')
+        self.assertEqual(self.queue_files(), [])
+
+    def test_record_survives_interrupted_manifest_commit(self):
+        self.task()
+        with mock.patch.object(q.Manifest, "save", side_effect=OSError("interrupted")):
+            with self.assertRaises(OSError):
+                q.scan_locked(self.cfg)
+        path, = self.queue_files()
+        record = self.record()
+        record["status"] = "done"
+        q._atomic_json(path, record)
+        self.assertEqual(q.scan_locked(self.cfg), [])
+        self.assertEqual(self.record()["status"], "done")
+        self.assertIn(record["sha256"], q.Manifest(self.cfg).load()["processed"])
+
     def test_new_folder_queued(self):
         self.task()
         added = q.scan(self.cfg)

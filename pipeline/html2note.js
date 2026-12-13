@@ -410,83 +410,77 @@ async function ensureAuth(cdp, { silent = false } = {}) {
     return { via: 'login', exp: r.exp, refreshed: true };
 }
 
-async function uploadPdf(cdp, pdfPath, noteTitle) {
-    // 防后台降频：标签页被?hidden ?pdf.js 渲染可能永久卡住
-    await cdp.send('Emulation.setFocusEmulationEnabled', { enabled: true });
-    // 0) 登录态（过期会自动刷?重登?
-    await ensureAuth(cdp);
-
-    const before = await withApiRetry('GetAll(上传前)', () => getAllNotes(cdp));
-    const seen = new Set(before.map(n => n.fileId));
-
-    // 1) 注入 File 并触?change
-    const b64 = fs.readFileSync(pdfPath).toString('base64');
-    const fileName = path.basename(pdfPath);
-    const info = await evalIn(cdp, `(async()=>{
-        const bin = atob(${JSON.stringify(b64)});
-        const u = new Uint8Array(bin.length);
-        for (let i = 0; i < bin.length; i++) u[i] = bin.charCodeAt(i);
-        const f = new File([u], ${JSON.stringify(fileName)}, {type:'application/pdf'});
-        let pages = 0;
-        try { const doc = await pdfjsLib.getDocument({data: u.slice(0)}).promise; pages = doc.numPages; } catch (e) { pages = -1; }
-        const dt = new DataTransfer(); dt.items.add(f);
-        const input = document.getElementById('pdfFileInput');
-        input.files = dt.files;
-        input.dispatchEvent(new Event('change', {bubbles:true}));
-        return JSON.stringify({pages, bytes: u.length});
-    })()`, null, true);
-    const { pages, bytes } = JSON.parse(info);
-
-    // 2) 等缩略图就绪
-    let strip = '';
-    for (let i = 0; i < 240; i++) {
-        await sleep(250);
-        strip = await evalIn(cdp, `(document.getElementById('pdfRotStatus')||{}).textContent||''`);
-        if (/共\s*\d+\s*页/.test(String(strip))) break;
-    }
-    if (!/共\s*\d+\s*页/.test(String(strip))) throw new Error('缩略图准备超时（pdfRotStatus=' + strip + '），页面可能处于后台被降频，请把窗口切到前台');
-
-    // 3) 写标题 + 点击上传
-    const setName = await evalIn(cdp, `(function(){var el=document.getElementById('pdfNoteName'); if(!el) return 'no input'; el.value=${JSON.stringify(noteTitle)}; return el.value;})()`);
-    if (setName !== noteTitle) throw new Error('设置笔记标题失败: ' + setName);
-
-    const clicked = await evalIn(cdp, `(function(){var b=document.getElementById('btnUploadPdf'); if(!b) return 'no btn'; if(b.disabled) return 'disabled'; b.click(); return 'clicked';})()`);
-    if (clicked !== 'clicked') throw new Error('点击上传失败: ' + clicked);
-
-    // 4) 轮询进度
-    let progress = '';
-    for (let i = 0; i < 720; i++) {
-        await sleep(250);
-        progress = await evalIn(cdp, `(document.getElementById('pdfProgressText')||{}).textContent||''`);
-        if (/上传完成|失败|错误/.test(String(progress))) break;
-    }
-
-    await sleep(400);
-    const after = await withApiRetry('GetAll(上传后)', () => getAllNotes(cdp));
-    const fresh = after.filter(n => !seen.has(n.fileId));
-
-    if (/失败|错误/.test(String(progress))) {
-        throw new Error('上传失败（页面提示：' + String(progress).trim() + '）');
-    }
-    if (!/上传完成/.test(String(progress))) {
-        throw new Error('上传未完成（最终状态：' + String(progress || '(空)').trim() + '）');
-    }
-    const hit = fresh.find(n => n.fileName === noteTitle) || fresh[0];
-    if (!hit) throw new Error('页面显示上传完成，但 GetAll 里找不到新笔记');
-    return { fileId: hit.fileId, title: hit.fileName, createTime: hit.createTime, pages, bytes, progress: String(progress).trim() };
+async function waitForPdfOperation(operation, timeout = 600_000) {
+    let timer;
+    try {
+        return await Promise.race([operation, new Promise((_, reject) => {
+            timer = setTimeout(() => reject(new Error('PDF 上传或回读超时，等待核对原笔记 ID')), timeout);
+        })]);
+    } finally { clearTimeout(timer); }
 }
 
-/* ---------------- 工具 ---------------- */
+async function verifyUploadedPdf(cdp, pending) {
+    for (let i = 0; i < 4; i++) {
+        const notes = await waitForPdfOperation(withApiRetry('GetAll(上传回读)', () => getAllNotes(cdp)), 30_000);
+        const hit = notes.find(note => String(note.fileId) === pending.fileId);
+        if (hit) return { ...pending, title: hit.fileName, createTime: hit.createTime };
+        if (i < 3) await sleep(500 * (i + 1));
+    }
+    return null;
+}
+
+async function uploadPdf(cdp, pdfPath, pending) {
+    const b64 = fs.readFileSync(pdfPath).toString('base64');
+    const result = await waitForPdfOperation(evalIn(cdp, `(async () => {
+        if (typeof uploadPdfFile !== 'function') return {ok:false, error:'请刷新 Toolbox 页面以加载新版 PDF 上传函数'};
+        const bytes = Uint8Array.from(atob(${JSON.stringify(b64)}), ch => ch.charCodeAt(0));
+        const file = new File([bytes], ${JSON.stringify(path.basename(pdfPath))}, {type:'application/pdf'});
+        return uploadPdfFile(file, ${JSON.stringify(pending.title)}, ${JSON.stringify(pending.fileId)});
+    })()`, null, true));
+    if (result?.ok && result.fileId === pending.fileId) return;
+    const error = new Error(result?.error || '上传调用未返回本次笔记 ID');
+    error.beforeRegistration = result?.ok === false && !result.pending;
+    throw error;
+}
+
+/* ---------------- 本地状态 ---------------- */
 function sha256File(p) {
     return crypto.createHash('sha256').update(fs.readFileSync(p)).digest('hex');
 }
-function loadState() {
-    try { return JSON.parse(fs.readFileSync(STATE_FILE, 'utf8')); } catch (_) { return {}; }
+function readJson(file, fallback, valid) {
+    let text;
+    try { text = fs.readFileSync(file, 'utf8'); }
+    catch (error) { if (error.code === 'ENOENT') return fallback; throw error; }
+    let value;
+    try { value = JSON.parse(text.replace(/^\uFEFF/, "")); } catch (_) { /* handled below */ }
+    if (!valid(value)) throw new Error(`本地状态无效，已保留原文件：${file}`);
+    return value;
 }
-function saveState(s) {
-    fs.mkdirSync(path.dirname(STATE_FILE), { recursive: true });
-    fs.writeFileSync(STATE_FILE, JSON.stringify(s, null, 2), 'utf8');
+function isRecord(value) { return !!value && typeof value === 'object' && !Array.isArray(value); }
+function writeJson(file, value) {
+    fs.mkdirSync(path.dirname(file), {recursive: true});
+    const tmp = `${file}.${process.pid}.${crypto.randomUUID()}.tmp`;
+    try {
+        fs.writeFileSync(tmp, JSON.stringify(value, null, 2), {encoding:'utf8', flag:'wx', flush:true});
+        fs.renameSync(tmp, file);
+    } finally {
+        if (fs.existsSync(tmp)) fs.unlinkSync(tmp);
+    }
 }
+function lockState(file) {
+    const lock = file + '.lock';
+    fs.mkdirSync(path.dirname(file), {recursive: true});
+    try { fs.writeFileSync(lock, `${process.pid}\n`, {flag:'wx'}); }
+    catch (error) {
+        if (error.code === 'EEXIST') throw new Error(`状态被另一实例锁定：${lock}。确认锁内 PID 已退出后方可移走残留锁。`);
+        throw error;
+    }
+    const release = () => { try { fs.unlinkSync(lock); } catch (_) {} };
+    process.once('exit', release);
+    return () => { process.removeListener('exit', release); release(); };
+}
+function loadState() { return readJson(STATE_FILE, {}, isRecord); }
+function saveState(state) { writeJson(STATE_FILE, state); }
 function titleNow() {
     const d = new Date();
     const p = n => String(n).padStart(2, '0');
@@ -512,20 +506,9 @@ function appendLog(text) {
 
 /* ---------------- 云笔记：棢?+ 下载（只读，不写云端?---------------- */
 function loadCloudState() {
-    try {
-        const s = JSON.parse(fs.readFileSync(CLOUD_STATE, 'utf8'));
-        if (!s || typeof s !== 'object') return { baselineAt: null, seen: {} };
-        if (!s.seen || typeof s.seen !== 'object') s.seen = {};
-        return s;
-    } catch (_) {
-        return { baselineAt: null, seen: {} };
-    }
+    return readJson(CLOUD_STATE, {baselineAt: null, seen: {}}, state => isRecord(state) && isRecord(state.seen));
 }
-
-function saveCloudState(s) {
-    fs.mkdirSync(path.dirname(CLOUD_STATE), { recursive: true });
-    fs.writeFileSync(CLOUD_STATE, JSON.stringify(s, null, 2), 'utf8');
-}
+function saveCloudState(state) { writeJson(CLOUD_STATE, state); }
 
 function safeName(s, max) {
     const t = String(s == null ? '' : s).replace(/[\\/:*?"<>|\r\n\t]/g, '_').replace(/\s+/g, ' ').trim();
@@ -576,7 +559,7 @@ async function fetchResourceList(cdp, fileId) {
         if (!j || !j.data) return JSON.stringify({ __err: 'GetByFileId 返回异常: ' + JSON.stringify(j).slice(0, 200) });
         const list = (JSON.parse(aesDecrypt(j.data)).resourceList) || [];
         return JSON.stringify(list.map(x => ({
-            page: x.pageIndex, name: x.pageName, type: x.resourceType, url: x.ossImageUrl, md5: x.md5
+            page: x.pageIndex, name: x.pageName, type: x.resourceType, url: x.ossImageUrl, md5: x.md5, deleted: x.wasDeleted
         })));
     })()`, null, true);
     let arr;
@@ -605,12 +588,26 @@ async function fetchOssBuffer(cdp, url) {
 
 // 下载丢条笔记的全部资源?cloud/<时间>_<标题>_<fileId8>/
 async function downloadOne(cdp, note) {
-    const rows = await fetchResourceList(cdp, note.fileId);
+    const rows = (await fetchResourceList(cdp, note.fileId)).filter(row => ![true, 1, "1"].includes(row.deleted));
     if (!rows.length) throw new Error('资源清单为空');
 
     const stamp = String(note.createTime || '').replace(/[^\d]/g, '').slice(0, 14) || 'nodate';
-    const dir = path.join(CLOUD_DIR, `${stamp}_${safeName(note.fileName, 40)}_${String(note.fileId).slice(0, 8)}`);
-    fs.mkdirSync(dir, { recursive: true });
+    const dirname = `${stamp}_${safeName(note.fileName, 40)}_${String(note.fileId).slice(0, 8)}`;
+    const finalDir = path.join(CLOUD_DIR, dirname);
+    const dir = path.join(CLOUD_DIR + '.partial', dirname);
+    fs.mkdirSync(dir, {recursive: true});
+    const previous = new Map();
+    for (const candidate of [finalDir, dir]) {
+        try {
+            const saved = JSON.parse(fs.readFileSync(path.join(candidate, 'resources.json'), 'utf8'));
+            if (String(saved.fileId) !== String(note.fileId) || saved.fileName !== note.fileName) continue;
+            for (const resource of saved.resources || []) {
+                if (resource.local && path.basename(resource.local) === resource.local && resource.bytes > 0) {
+                    previous.set(resource.url, {path: path.join(candidate, resource.local), bytes: resource.bytes});
+                }
+            }
+        } catch (_) { /* this cache is optional */ }
+    }
 
     const seenUrl = new Map();   // 模板/缩略图跨页复用，同一对象只落一份
     const usedName = new Map();  // local 文件名 -> 计数，避免同名覆盖
@@ -646,7 +643,18 @@ async function downloadOne(cdp, note) {
         usedName.set(stem, n);
         const local = n === 1 ? stem : stem.replace(/(\.[^.]*)?$/, `_${n}$1`);
         try {
-            const buf = await fetchOssBuffer(cdp, r.url);
+            const cached = previous.get(r.url);
+            let buf;
+            if (cached) {
+                try { buf = fs.readFileSync(cached.path); } catch (_) { /* re-download */ }
+                if (buf?.length !== cached.bytes) buf = undefined;
+            }
+            if (!buf) buf = await fetchOssBuffer(cdp, r.url);
+            if (!buf.length) throw new Error('资源为空');
+            if (/^[0-9a-f]{32}$/i.test(r.md5 || '') &&
+                crypto.createHash('md5').update(buf).digest('hex') !== r.md5.toLowerCase()) {
+                throw new Error('资源校验失败');
+            }
             fs.writeFileSync(path.join(dir, local), buf);
             seenUrl.set(r.url, local);
             manifest.push({ ...r, local, bytes: buf.length });
@@ -656,16 +664,46 @@ async function downloadOne(cdp, note) {
         }
     }
 
-    fs.writeFileSync(path.join(dir, 'resources.json'), JSON.stringify({
+    const hasMaterial = manifest.some(row => row.local && isMaterial(row));
+    const missing = manifest.filter(row => !row.local && isMaterial(row)).length;
+    const complete = hasMaterial && missing === 0;
+    writeJson(path.join(dir, 'resources.json'), {
         fileId: note.fileId, fileName: note.fileName, createTime: note.createTime,
         pages: pages.size, rows: rows.length, files, bytes,
-        resources: manifest
-    }, null, 2), 'utf8');
-
-    return { dir, pages: pages.size, rows: rows.length, files, bytes };
+        resources: manifest, complete
+    });
+    if (!complete) throw new Error(`图片或 PDF 未下载完整（缺失 ${missing} 条）`);
+    fs.mkdirSync(CLOUD_DIR, {recursive: true});
+    if (fs.existsSync(finalDir)) {
+        // Repair existing exports without replacing user-added files.
+        for (const item of new Set(manifest.map(row => row.local).filter(Boolean))) {
+            fs.renameSync(path.join(dir, item), path.join(finalDir, item));
+        }
+        fs.renameSync(path.join(dir, 'resources.json'), path.join(finalDir, 'resources.json'));
+    } else {
+        fs.renameSync(dir, finalDir);
+    }
+    return {dir: finalDir, pages: pages.size, rows: rows.length, files, bytes};
 }
 
 // 丢轮云笔记棢查：首次只建基线；之后只处理「目标文件夹内的新增
+function isMaterial(row) {
+    if (String(row.type) === '2') return true; // full-page preview
+    const url = String(row.url || row.local || '');
+    return /\.(png|jpe?g|webp|bmp|gif|pdf)(?:[?#]|$)/i.test(url)
+        || (String(row.type) === '0' && !/\.(bin|mdb)(?:[?#]|$)/i.test(url));
+}
+
+function incompleteExport(record, note) {
+    if (!record.dir || record.baseline) return false;
+    if (record.files === 0) return true;
+    try {
+        const saved = JSON.parse(fs.readFileSync(path.resolve(ROOT, record.dir, 'resources.json'), 'utf8'));
+        return String(saved.fileId) === String(note.fileId) && Array.isArray(saved.resources) &&
+            (!saved.resources.some(row => row.local && isMaterial(row)) || saved.resources.some(row => !row.local && isMaterial(row)));
+    } catch (_) { return false; }
+}
+
 async function cloudRound(cdp) {
     const cst = loadCloudState();
     const all = await withApiRetry('GetAll(云笔记巡检)', () => fetchCloudNotes(cdp));
@@ -695,6 +733,7 @@ async function cloudRound(cdp) {
         if (!rec) return '新增';
         if (rec.title !== undefined && rec.title !== n.fileName) return '标题变化';
         if (rec.ver !== undefined && n.version !== undefined && String(rec.ver) !== String(n.version)) return '版本变化';
+        if (incompleteExport(rec, n)) return '补齐上次失败的素材';
         return null;
     };
     const reasons = new Map();
@@ -729,37 +768,79 @@ async function processOne(browser, cdpPage, h, state) {
     const base = h.replace(/\.html?$/i, '');
     const pdfPath = path.join(PDF_DIR, base + '.pdf');
     const rel = path.relative(ROOT, htmlPath).replace(/\\/g, '/');
-    const sha = sha256File(htmlPath);
-    const prev = state[rel];
-
-    if (!FORCE && prev && prev.htmlSha === sha && prev.note && prev.note.fileId) {
-        console.log(`[跳过] ${h}  ⟵ 已上传过（fileId=${prev.note.fileId}），HTML 未变。要重传加 --force`);
-        return { html: h, pdf: prev.pdf, pages: prev.pages, bytes: prev.pdfBytes, note: prev.note, skipped: true };
+    let prev = state[rel];
+    const pendingAtStart = prev?.pending?.fileId;
+    if (!DRY && prev?.pending) {
+        try {
+            await ensureAuth(cdpPage);
+            const note = await verifyUploadedPdf(cdpPage, prev.pending);
+            if (!note) throw new Error('结果尚不可见，继续等待同一笔记 ID 回读');
+            const { pending, ...rest } = prev;
+            const verified = {...rest, note};
+            saveState({...state, [rel]:verified});
+            state[rel] = prev = verified;
+        } catch (error) {
+            return {html:h, failed:'readback', pending:true, error:error.message};
+        }
+    }
+    const before = fs.statSync(htmlPath);
+    const content = fs.readFileSync(htmlPath);
+    const after = fs.statSync(htmlPath);
+    const sha = crypto.createHash('sha256').update(content).digest('hex');
+    if (before.size !== after.size || before.mtimeMs !== after.mtimeMs || content.length !== after.size) {
+        return {html:h, failed:'unstable', htmlSha:sha, error:'HTML 仍在写入'};
+    }
+    if ((!FORCE || prev?.note?.fileId === pendingAtStart) && !DRY && prev?.htmlSha === sha && prev.note?.fileId) {
+        return {html:h, htmlSha:sha, pdf:prev.pdf, pages:prev.pages, bytes:prev.pdfBytes, note:prev.note, skipped:true};
     }
 
     const t0 = Date.now();
+    const snapshot = path.join(OUT_DIR, `.html2note-${crypto.randomUUID()}.html`);
     let conv;
     try {
-        conv = await convertOne(browser, htmlPath, pdfPath);
-    } catch (e) {
-        console.log(`[失败-转换] ${h}\n    文件: ${htmlPath}\n    函数: convertOne → Page.printToPDF\n    错误: ${e.message}`);
-        return { html: h, failed: 'convert', error: e.message };
+        fs.writeFileSync(snapshot, content, {flag:'wx'});
+        conv = await convertOne(browser, snapshot, pdfPath);
+    } catch (error) {
+        console.log(`[失败-转换] ${h}: ${error.message}`);
+        return {html:h, failed:'convert', error:error.message, htmlSha:sha};
+    } finally {
+        if (fs.existsSync(snapshot)) fs.unlinkSync(snapshot);
     }
     console.log(`[转换] ${h} → ${path.basename(pdfPath)}  ${KB(conv.bytes)}  ${Date.now() - t0}ms`);
 
-    if (DRY) return { html: h, pdf: path.relative(ROOT, pdfPath), bytes: conv.bytes, pages: conv.pages, note: null };
+    if (DRY) return {html:h, htmlSha:sha, pdf:path.relative(ROOT, pdfPath), bytes:conv.bytes, pages:conv.pages, note:null};
 
     const title = titleNow();
+    let pending;
     try {
+        await ensureAuth(cdpPage);
+        const id = await evalIn(cdpPage, 'generateCustomFileId()');
+        if (typeof id !== 'string' || !/^[\w-]{8,100}$/.test(id)) throw new Error('无法取得本次上传的笔记 ID');
+        pending = {fileId:id, title, pages:conv.pages, bytes:conv.bytes};
+        const record = {htmlSha:sha, pdf:path.relative(ROOT, pdfPath).replace(/\\/g, '/'), pages:conv.pages,
+                        pdfBytes:conv.bytes, pending, at:new Date().toISOString()};
+        saveState({...state, [rel]:record});
+        state[rel] = record;
         global.__lastUploadAt = Date.now();
-        const note = await uploadPdf(cdpPage, pdfPath, title);
-        state[rel] = { htmlSha: sha, pdf: path.relative(ROOT, pdfPath).replace(/\\/g, '/'), pages: note.pages, pdfBytes: note.bytes, note: { fileId: note.fileId, title: note.title, createTime: note.createTime }, at: new Date().toISOString() };
-        saveState(state);
-        console.log(`[上传] ✅ 笔记「${note.title}」  页=${note.pages}  PDF=${KB(note.bytes)}  fileId=${note.fileId}  ${Date.now() - t0}ms`);
-        return { html: h, pdf: path.relative(ROOT, pdfPath), pages: note.pages, bytes: note.bytes, note };
-    } catch (e) {
-        console.log(`[失败-上传] ${h}\n    文件: ${pdfPath}\n    函数: uploadPdf → uploadPdfAsNote\n    错误: ${e.message}`);
-        return { html: h, failed: 'upload', error: e.message };
+        await uploadPdf(cdpPage, pdfPath, pending);
+        const note = await verifyUploadedPdf(cdpPage, pending);
+        if (!note) throw new Error('登记结果尚不可见，保留同一笔记 ID 待回读');
+        const {pending: completed, ...metadata} = record;
+        saveState({...state, [rel]:{...metadata, note}});
+        state[rel] = {...metadata, note};
+        console.log(`[上传] ✅ 笔记「${note.title}」 ${KB(note.bytes)} fileId=${note.fileId}`);
+        return {html:h, htmlSha:sha, pdf:record.pdf, pages:note.pages, bytes:note.bytes, note};
+    } catch (error) {
+        if (error.beforeRegistration && state[rel]?.pending === pending) {
+            const restored = {...state};
+            if (prev) restored[rel] = prev;
+            else delete restored[rel];
+            saveState(restored);
+            if (prev) state[rel] = prev;
+            else delete state[rel];
+        }
+        console.log(`[失败-上传] ${h}: ${error.message}`);
+        return {html:h, htmlSha:sha, failed:'upload', pending:!!state[rel]?.pending, error:error.message};
     }
 }
 
@@ -794,7 +875,7 @@ async function runOnce() {
     console.log(`PDF 目录 : ${PDF_DIR}`);
     console.log(`待处理  : ${htmls.length} 个${DRY ? '（--dry 只转换）' : ''}${FORCE ? '（--force 强制重传）' : ''}\n`);
 
-    const state = loadState();
+    const state = DRY ? {} : loadState();
     const { browser, cdpPage } = await openTargets();
     const rows = []; let failed = 0;
     try {
@@ -815,18 +896,18 @@ async function runOnce() {
 /* ---------------- 常驻：目录监?+ 周期 rescan ---------------- */
 function listHtml() {
     if (!fs.existsSync(OUT_DIR)) return [];
-    let htmls = fs.readdirSync(OUT_DIR).filter(f => /\.html?$/i.test(f)).sort();
+    let htmls = fs.readdirSync(OUT_DIR).filter(f => !f.startsWith('.html2note-') && /\.html?$/i.test(f)).sort();
     if (ONLY) htmls = htmls.filter(f => f.includes(ONLY));
     return htmls;
 }
 
 // 是否值得处理：没记录过或 HTML 内容变了?-force 时一律处理）
 function needsWork(h, state) {
-    if (FORCE) return true;
+    if (DRY || FORCE) return true;
     const htmlPath = path.join(OUT_DIR, h);
     const rel = path.relative(ROOT, htmlPath).replace(/\\/g, '/');
     const prev = state[rel];
-    if (!prev || !prev.note || !prev.note.fileId) return true;
+    if (prev?.pending || !prev?.note?.fileId) return true;
     try { return sha256File(htmlPath) !== prev.htmlSha; } catch (_) { return false; }
 }
 
@@ -845,7 +926,7 @@ async function runWatch() {
 
     if (FORCE) console.log('[提示] --watch 下忽略 --force（避免同一个文件被无限重传），需要重传请先退出再单跑 --force');
 
-    const state = loadState();
+    const state = DRY ? {} : loadState();
     const queue = [];
     const done = new Set();          // 已处理过的「文件@内容哈希」，内容变了会重新处理
     const failCount = new Map();     // 连续失败次数（按 文件@哈希）
@@ -880,6 +961,7 @@ async function runWatch() {
                 if (!fs.existsSync(path.join(OUT_DIR, h))) { console.log(`[跳过] ${h} 已不存在`); done.add(h); continue; }
                 let t = null;
                 try { t = await openTargets(); } catch (e) { console.log(`[等待] 无法连接浏览器/页面：${e.message}（30 秒后重试）`); queue.unshift(h); await sleep(30000); continue; }
+                const startKey = keyOf(h);
                 let r = null;
                 try {
                     r = await processOne(t.browser, DRY ? null : t.cdpPage, h, state);
@@ -890,14 +972,16 @@ async function runWatch() {
                     t.browser.close();
                     if (t.cdpPage) t.cdpPage.close();
                 }
-                const k = keyOf(h);
-                if (r && r.failed) {
+                const k = r?.htmlSha ? `${h}@${r.htmlSha}` : startKey;
+                if (r?.pending || r?.failed === "unstable" || !k) continue;
+                if (r.failed) {
                     const c = (failCount.get(k) || 0) + 1;
                     failCount.set(k, c);
                     if (c >= 3) { console.log(`[跳过] ${h} 已连续失败 ${c} 次，等 HTML 变化后再试`); done.add(k); }
                 } else {
                     failCount.delete(k);
                     done.add(k);
+                    if (keyOf(h) !== k) enqueue([h]);
                 }
             }
         })();
@@ -977,7 +1061,7 @@ async function runWatch() {
     // fs.watch：文件系统事?
     let debounce = null;
     const watcher = fs.watch(OUT_DIR, { persistent: true }, (evt, fn) => {
-        if (fn && !/\.html?$/i.test(String(fn))) return;
+        if (fn && (String(fn).startsWith('.html2note-') || !/\.html?$/i.test(String(fn)))) return;
         clearTimeout(debounce);
         debounce = setTimeout(() => {
             const n = enqueue(listHtml());
@@ -1023,7 +1107,14 @@ async function runWatch() {
 }
 
 /* ---------------- 入口 ---------------- */
-(async () => {
+async function main() {
+    if (!ARGS.includes('--check-auth')) {
+        if (!DRY && (WATCH || !CLOUD)) lockState(STATE_FILE);
+        if (CLOUD) {
+            if (CLOUD_STATE === STATE_FILE) throw new Error("上传状态与下载状态必须使用不同文件");
+            lockState(CLOUD_STATE);
+        }
+    }
     if (!fs.existsSync(OUT_DIR)) {
         fs.mkdirSync(OUT_DIR, { recursive: true });
         console.log('[html2note] 已创建 HTML 目录: ' + OUT_DIR);
@@ -1057,4 +1148,6 @@ async function runWatch() {
 
     const failed = await runOnce();
     if (failed) process.exitCode = 1;
-})().catch(e => { console.error('致命错误:', e.message || e); process.exit(1); });
+}
+
+if (require.main === module) main().catch(e => { console.error('致命错误:', e.message || e); process.exit(1); });

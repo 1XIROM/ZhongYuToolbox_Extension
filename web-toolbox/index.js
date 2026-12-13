@@ -4001,15 +4001,36 @@ async function fetchCloudNotesByParent(parentId = "0") {
 }
 window.fetchCloudNotesByParent = fetchCloudNotesByParent;
 
+let cloudNoteRequest = 0;
+
 async function loadNotes(parentId = "0") {
-    window._cloudNoteParent = String(parentId);
+    const parent = String(parentId);
+    const request = ++cloudNoteRequest;
+    window._cloudNoteParent = parent;
+    window._cloudNoteNodes = [];
+    window._cloudNoteLoadedParent = null;
+    const container = document.getElementById("noteList");
+    if (container) container.textContent = "正在读取云笔记…";
     try {
-        renderNotes(await fetchCloudNotesByParent(parentId));
+        const rows = await fetchCloudNotesByParent(parent);
+        if (request === cloudNoteRequest) {
+            renderNotes(rows);
+            window._cloudNoteLoadedParent = parent;
+        }
+        return rows;
     } catch (err) {
-        console.error("Cloud note read failed", err);
-        const container = document.getElementById("noteList");
-        if (container) container.textContent = `Cloud note read failed: ${err.message}`;
+        if (request === cloudNoteRequest) {
+            window._cloudNoteLoadedParent = null;
+            console.error("Cloud note read failed", err);
+            if (container) container.textContent = `Cloud note read failed: ${err.message}`;
+        }
+        return null;
     }
+}
+
+async function readCloudOperationResult(parent) {
+    if (String(window._cloudNoteParent || "0") === parent) return loadNotes(parent);
+    return fetchCloudNotesByParent(parent);
 }
 
 function renderNotes(notes) {
@@ -4078,6 +4099,8 @@ function renderNotes(notes) {
 }
 
 async function createCloudFolder() {
+    const parent = String(window._cloudNoteParent || "0");
+    if (window._cloudNoteLoadedParent !== parent) return window.alert("请等待当前目录加载成功。");
     const name = window.prompt("\u65B0\u6587\u4EF6\u5939\u540D\u79F0\uFF08\u5728\u5F53\u524D\u76EE\u5F55\u521B\u5EFA\uFF09\uFF1A", "");
     if (name === null) return;
     const clean = name.trim();
@@ -4088,12 +4111,11 @@ async function createCloudFolder() {
     }
     if (!window.confirm(`\u5C06\u5728\u5F53\u524D\u76EE\u5F55\u65B0\u5EFA\u6587\u4EF6\u5939\u300C${clean}\u300D\u3002\u7EE7\u7EED\uFF1F`)) return;
     try {
-        await window.cloudNoteActions.createFolder({ base: window.API_BASE_URL, token: localStorage.getItem("token"),
-            name: clean, parentId: String(window._cloudNoteParent || "0"), encrypt: window.aesEncrypt,
+        const id = await window.cloudNoteActions.createFolder({ base: window.API_BASE_URL, token: localStorage.getItem("token"),
+            name: clean, parentId: parent, encrypt: window.aesEncrypt,
             usedIds: new Set(rows.map(note => String(note.fileId || ""))) });
-        await loadNotes(window._cloudNoteParent || "0");
-        const found = (window._cloudNoteNodes || []).some(note => String(note.type) === "0"
-            && String(note.fileName || "").trim().toLocaleLowerCase() === clean.toLocaleLowerCase());
+        const result = await readCloudOperationResult(parent).catch(() => null);
+        const found = result?.some(note => String(note.fileId) === String(id));
         window.alert(found ? `\u6587\u4EF6\u5939\u300C${clean}\u300D\u5DF2\u521B\u5EFA\u3002`
             : "\u521B\u5EFA\u8BF7\u6C42\u5DF2\u53D1\u9001\u4F46\u5217\u8868\u6682\u672A\u786E\u8BA4\uFF1B\u8BF7\u5148\u5237\u65B0\uFF0C\u4E0D\u8981\u91CD\u590D\u521B\u5EFA\u3002");
     } catch (error) {
@@ -4104,15 +4126,15 @@ window.createCloudFolder = createCloudFolder;
 
 async function moveCloudNoteToRecycleBin(note) {
     if (!note || !["1", "12"].includes(String(note.type)) || !note.fileId) return;
+    const parent = String(note.parentId ?? window._cloudNoteParent ?? "0");
     const name = String(note.fileName || "\u672A\u547D\u540D");
     if (!window.confirm(`\u786E\u5B9A\u5C06\u7B14\u8BB0\u300C${name}\u300D\u79FB\u81F3\u4E91\u7B14\u8BB0\u56DE\u6536\u7AD9\u5417\uFF1F\u53EF\u5728\u5B98\u65B9\u5BA2\u6237\u7AEF\u6062\u590D\u3002`)) return;
     try {
         await window.cloudNoteActions.moveToRecycleBin({ base: window.API_BASE_URL, token: localStorage.getItem("token"),
             ids: [String(note.fileId)], encrypt: window.aesEncrypt });
-        const parent = window._cloudNoteParent || "0";
-        await loadNotes(parent);
-        const stillVisible = (window._cloudNoteNodes || []).some(row => String(row.fileId) === String(note.fileId));
-        window.alert(stillVisible
+        const rows = await readCloudOperationResult(parent).catch(() => null);
+        const unconfirmed = !rows || rows.some(row => String(row.fileId) === String(note.fileId));
+        window.alert(unconfirmed
             ? "\u8BF7\u6C42\u5DF2\u63D0\u4EA4\uFF0C\u4F46\u5217\u8868\u4ECD\u663E\u793A\u8BE5\u7B14\u8BB0\uFF1B\u8BF7\u5237\u65B0\u5E76\u68C0\u67E5\u5B98\u65B9\u56DE\u6536\u7AD9\uFF0C\u4E0D\u8981\u91CD\u590D\u64CD\u4F5C\u3002"
             : `\u7B14\u8BB0\u300C${name}\u300D\u5DF2\u79FB\u81F3\u56DE\u6536\u7AD9\u3002`);
     } catch (error) {

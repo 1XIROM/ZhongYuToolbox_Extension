@@ -118,7 +118,8 @@ class MixedRuntimeTests(unittest.TestCase):
             self.assertEqual(message.splitlines(), [
                 '检测到新笔记素材："当前题目"',
                 f'素材目录：{root / "input" / "workbuddy" / task}',
-                "仅处理本条笔记，查看全部 PNG（含整页预览）。",
+                "本轮图片：无。先读原生正文，再逐张查看本轮清单中的图片。",
+            "平面几何、圆锥曲线和以图像关系为核心的题默认按 memory 的绘图规范配图。",
                 f"草稿路径：{draft}（Markdown 写完后从同目录临时文件改名，不自行上传）。",
             ])
 

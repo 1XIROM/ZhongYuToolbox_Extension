@@ -5,6 +5,7 @@ import datetime as dt
 import hashlib
 import json
 import re
+import sys
 import time
 
 import task_deadline
@@ -27,18 +28,21 @@ def write(stage, **fields):
     if current is None:
         return
     path, task = current
-    path.parent.mkdir(parents=True, exist_ok=True)
     data = {"time": dt.datetime.now(dt.timezone.utc).isoformat(), "task": task, "run": run_id, "stage": stage, **fields}
-    with path.open("a", encoding="utf-8") as file:
-        file.write(json.dumps(data, ensure_ascii=False) + "\n")
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open("a", encoding="utf-8") as file:
+            file.write(json.dumps(data, ensure_ascii=False) + "\n")
+    except OSError as exc:
+        print(f"[task-log] {type(exc).__name__}", file=sys.stderr)
 
 
 @contextlib.contextmanager
 def task_log(path, task, attempt):
     token = active.set((path, task))
     try:
-        with step("task", attempt=attempt):
-            yield
+        with step("task", attempt=attempt) as result:
+            yield result
     finally:
         active.reset(token)
 
@@ -65,7 +69,7 @@ def step(stage, **fields):
         write(stage, ok=False, elapsed_ms=round((time.monotonic() - start) * 1000), **fields)
         raise
     else:
-        write(stage, ok=True, elapsed_ms=round((time.monotonic() - start) * 1000), **fields)
+        write(stage, ok=fields.pop("ok", True), elapsed_ms=round((time.monotonic() - start) * 1000), **fields)
 
 
 def build_id(root):

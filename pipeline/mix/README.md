@@ -26,6 +26,12 @@ Windows 上自动处理云笔记推荐使用仓库根目录的 [混合批处理]
 
 第二条命令需要已配置的学校账号和两条模型线路。它检查本地工具和云笔记列表。实际模型权限和渲染可用菜单 `2` 或指定 `--note-id ID` 的单次本地运行验证。
 
+## 原生文字读题
+
+混合版及其单线路入口优先从云笔记的原生页面数据读取键盘输入的文字。确认整页只有文字时，跳过该页缩略图。含手写、题图、几何图或无法完整解析的页面沿用图片链路。模型仍需检查提供的全部图片。处理记录包含文字页、纯文字页与解析失败的页数。
+
+文字读取参考 Loshop Studio 的 [EzyBoardViewer-Vue 页面格式说明](https://github.com/Loshop-Studio/EzyBoardViewer-Vue/blob/main/NOTE_VIEWER.md)。
+
 ## 模型和代理
 
 | 设置 | 用法 |
@@ -50,7 +56,7 @@ Toolbox 的「本地任务中心」页每 10 秒显示一次最新状态。发�
 
 ## WorkBuddy 会话
 
-在云笔记根目录建立私有文件夹 `WorkBuddy`。将 [长期任务规范](prompts/WorkBuddy-Initial.md) 中尚未记录的内容保存到 WorkBuddy 每轮加载的 memory；要用 `diagram` 时，也把 [二维绘图规范](prompts/Diagram.md) 保存进去。打开左侧置顶的专用会话。程序只发送 [当前任务](prompts/WorkBuddy.md) 的标题、素材目录和草稿交付要求，不重复发送长期规范。已绑定的会话无需重新绑定。
+在云笔记根目录建立私有文件夹 `WorkBuddy`。将 [长期任务规范](prompts/WorkBuddy-Initial.md) 中尚未记录的内容保存到 WorkBuddy 每轮加载的 memory；要用 `diagram` 时，也把 [二维绘图规范](prompts/Diagram.md) 保存进去。打开左侧置顶的专用会话。程序使用 [每轮任务模板](prompts/WorkBuddy.md) 发送标题、素材目录、图片清单和草稿路径，有原生正文时随消息附上。若 memory 中仍有旧的读图规则，请按长期任务规范更新该段。已绑定的会话无需重新绑定。
 
 打开仓库根目录的 [`答题-WorkBuddy.bat`](../../答题-WorkBuddy.bat)，共用已保存的学校账号，首次使用可选 `5` 配置。用独立版菜单 `9` 绑定该会话。菜单 `6` 开始监测，每 10 秒扫描并将通过校验的结果回传到 `WorkBuddy` 文件夹。自动查找优先选择 WorkBuddy AI，也可以手动输入 `WorkBuddyAI.exe` 或 `WorkBuddy.exe` 的完整路径。任务到达时会唤起已验证的窗口。若 Windows 窗口标题只显示 `WorkBuddy AI`，菜单 `9` 还会要求输入应用内顶部的专用会话标题。程序用 Windows OCR 核验该标题。旧绑定需补录一次标题。以后重启应用，再打开原置顶会话即可继续处理队列。核验失败时任务留在队列，可检查标题、窗口是否最小化及 Windows OCR 语言包。旧版 `WorkBuddy.exe` 使用通用窗口标题绑定时，应用重启后仍需重新绑定。独立版按顺序派发任务，校验草稿并回传原目录。
 
