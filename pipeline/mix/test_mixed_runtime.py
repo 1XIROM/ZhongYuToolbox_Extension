@@ -101,6 +101,47 @@ class MixedRuntimeTests(unittest.TestCase):
             self.assertFalse(workbuddy.conversation_matches(adapter, 5, "New Task", proof))
             self.assertEqual(ocr.call_count, 2)
 
+    def test_workbuddy_sends_only_current_task_with_no_shared_prompt_files(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            state = root / "state"
+            task = "a" * 20
+            draft = root / "drafts" / "workbuddy" / f"{task}.md"
+            prompts = root / "prompts"
+            prompts.mkdir()
+            (prompts / "WorkBuddy.md").write_bytes((pipeline.ROOT / "prompts" / "WorkBuddy.md").read_bytes())
+            with patch.object(pipeline, "STATE", state), patch.object(pipeline, "ROOT", root):
+                pipeline.make_draft("workbuddy", None, "当前题目", [], draft, {}, None,
+                                    account="acct", context="DO_NOT_SEND_HISTORY")
+            queued = state / "workbuddy-ready" / "acct" / draft.name
+            message = workbuddy.task_message(queued)
+            self.assertEqual(message.splitlines(), [
+                '检测到新笔记素材："当前题目"',
+                f'素材目录：{root / "input" / "workbuddy" / task}',
+                "仅处理本条笔记，查看全部 PNG（含整页预览）。",
+                f"草稿路径：{draft}（Markdown 写完后从同目录临时文件改名，不自行上传）。",
+            ])
+
+    def test_workbuddy_legacy_queue_dispatch_omits_standing_rules(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            state = root / "state"
+            queue = state / "workbuddy-ready" / "acct"
+            queue.mkdir(parents=True)
+            queued = queue / ("a" * 20 + ".md")
+            task_line = ('检测到新笔记素材："历史题目"。请读取素材目录 /input 中的题图、整页预览和资源清单，'
+                         '处理这条笔记。请把 Markdown 草稿写到 /draft.md，'
+                         '先写同目录临时文件，完成写入后再改名为指定的草稿文件。上传由混合版负责。')
+            old_message = task_line + "\n\n排版规则\n\n### JSXGraph 静态二维图\n"
+            queued.write_text(old_message, encoding="utf-8")
+            pipeline.save(state / "acct-workbuddy.json", {"exe": "stub", "title": "stub"})
+            with (patch.object(workbuddy, "desktop_adapter") as adapter,
+                  patch.object(workbuddy, "find_bound", return_value=(1, "stub", None))):
+                adapter.return_value.send_message.return_value = True, "submitted"
+                workbuddy.dispatcher(root, state, "acct", pipeline.load, pipeline.save)()
+                self.assertEqual(adapter.return_value.send_message.call_args.args[0], task_line)
+            self.assertEqual(queued.read_text(encoding="utf-8"), old_message)
+
     def test_workbuddy_serial_and_restarts_do_not_repeat_delivery(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
@@ -127,6 +168,51 @@ class MixedRuntimeTests(unittest.TestCase):
                 workbuddy.dispatcher(root, state, "acct", pipeline.load, pipeline.save)()
                 self.assertEqual(adapter.return_value.send_message.call_count, 2)
                 self.assertEqual(adapter.return_value.send_message.call_args.args[0], "second")
+
+    def test_workbuddy_expiry_survives_restart_and_releases_next_task(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            state = root / "state"
+            first, second = "a" * 20, "b" * 20
+            queue = state / "workbuddy-ready" / "acct"
+            queue.mkdir(parents=True)
+            for task in (first, second):
+                (queue / f"{task}.md").write_text(task)
+            delivery = queue / "delivery.json"
+            book = state / "acct.json"
+            pipeline.save(book, {task: {"task_id": task, "route": "workbuddy"} for task in (first, second)})
+            pipeline.save(state / "acct-workbuddy.json", {"exe": "stub"})
+            pipeline.save(delivery, {first: {"status": "waiting_draft", "attempt": 1}})
+            old_log = root / "logs" / "workbuddy" / f"{first}.jsonl"
+            old_log.parent.mkdir(parents=True)
+            old_log.write_text(json.dumps({"stage": "task", "event": "start", "attempt": 1}) + "\n" +
+                               json.dumps({"stage": "workbuddy_receipt", "event": "start",
+                                           "time": "1970-01-01T00:01:40+00:00"}) + "\n", encoding="utf8")
+            with (patch.object(pipeline, "ROOT", root), patch.object(pipeline, "STATE", state),
+                  patch.object(workbuddy, "desktop_adapter") as adapter,
+                  patch.object(workbuddy, "find_bound", return_value=(1, "stub", None)),
+                  patch.object(workbuddy.time, "time", return_value=109) as now,
+                  contextlib.redirect_stdout(io.StringIO())):
+                adapter.return_value.send_message.return_value = True, "submitted"
+                pipeline.workbuddy_scan("acct", timeout=10)()
+                self.assertEqual(pipeline.load(delivery)[first]["submitted_at"], 100)
+                adapter.return_value.send_message.assert_not_called()
+                now.return_value = 110
+                pipeline.workbuddy_scan("acct", timeout=10)()
+                self.assertEqual(pipeline.load(book)[first]["timed_out"]["stage"], "workbuddy_receipt")
+                self.assertEqual(pipeline.load(delivery)[first]["status"], "expired")
+                self.assertEqual(adapter.return_value.send_message.call_args.args[0], second)
+                pipeline.workbuddy_scan("acct", timeout=10)()
+                adapter.return_value.send_message.assert_called_once()
+                self.assertEqual(old_log.read_text(encoding="utf8").count('"stage": "task_timeout"'), 1)
+                # Simulate the next task completing before an explicit retry of the first.
+                draft = root / "drafts" / "workbuddy" / f"{second}.md"
+                draft.parent.mkdir(parents=True)
+                draft.write_text("answer")
+                pipeline.workbuddy_scan("acct", retry=True, selected={first}, timeout=10)()
+                self.assertEqual(adapter.return_value.send_message.call_args.args[0], first)
+                self.assertNotIn("timed_out", pipeline.load(book)[first])
+                self.assertEqual(pipeline.load(delivery)[first]["status"], "waiting_draft")
 
     def test_workbuddy_recovery_targets_only_the_chosen_task(self):
         with tempfile.TemporaryDirectory() as folder:

@@ -83,6 +83,47 @@ class TaskStateTests(unittest.TestCase):
             patcher.start()
             self.addCleanup(patcher.stop)
 
+    def test_workbuddy_uses_summary_for_numbered_and_unnumbered_uploads(self):
+        cases = (
+            ('04.1 原题', '04.1 计算位移', False, False),
+            ('电场线', '电场线 计算位移', False, False),
+            ('运动图像', '运动图像 计算位移', True, False),
+            ('已有结果', None, True, True),
+        )
+        for i, (title, expected, locked, exists) in enumerate(cases):
+            with self.subTest(title=title):
+                source = f'workbuddy-{i}'
+                key, task, fid = pipeline.note_revision(self.account, source, title, 'workbuddy', {})
+                old_title = f'[答题结果 {task[:12]}] {title}'
+                draft = self.root / 'drafts' / 'workbuddy' / (task + '.md')
+                html = self.root / 'output' / 'workbuddy' / (task + '.html')
+                draft.parent.mkdir(parents=True, exist_ok=True)
+                html.parent.mkdir(parents=True, exist_ok=True)
+                draft.write_text('<!-- summary: 计算位移 -->\n# 速度图', encoding='utf-8')
+                html.write_text('fixture', encoding='utf-8')
+                pipeline.save(self.book, {key: dict(answer=fid, title=old_title, title_locked=locked, created=1)})
+                notes = [directory('workbuddy'), note(source, title)]
+                if exists:
+                    notes.append(note(fid, old_title))
+                client = Client()
+                client.notes = lambda: notes
+                with (patch.object(pipeline.native_note, 'upload') as upload,
+                      patch.object(pipeline.native_note, 'verify') as verify,
+                      patch.object(pipeline, 'render_pdf')):
+                    self.assertEqual(pipeline.cycle(client, options(upload=True), ['workbuddy'],
+                                                    notes=notes, report_status=False), 0)
+                entry = pipeline.load(self.book)[key]
+                self.assertEqual(entry['answer'], fid)
+                self.assertTrue(entry['uploaded'])
+                if exists:
+                    verify.assert_called_once()
+                    upload.assert_not_called()
+                    self.assertEqual(entry['title'], old_title)
+                else:
+                    upload.assert_called_once()
+                    self.assertEqual(upload.call_args.args[2:4], (fid, expected))
+                    self.assertEqual(entry['title'], expected)
+
     def test_completed_current_image_is_migrated_without_processing_it_again(self):
         source, title = "source", "[生图调试] fixture"
         model = "gpt-image-2.5-flare"
@@ -140,7 +181,7 @@ class TaskStateTests(unittest.TestCase):
             {"expr": "x^2", "domain": [0, 4], "ends": ["open", "closed"]}]}
         text = '```plot\n' + json.dumps(spec) + '\n```'
         first, checksums = plot_render.prepare(text, self.root)
-        self.assertIn("![函数图 1", first)
+        self.assertIn("![{figure:normal} 函数图 1", first)
         self.assertEqual(sum(checksums.values()), 1)
         with patch.object(plot_render, "draw") as draw:
             self.assertEqual(plot_render.prepare(text, self.root), (first, checksums))

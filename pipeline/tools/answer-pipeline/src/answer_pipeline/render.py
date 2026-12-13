@@ -12,6 +12,7 @@
 from __future__ import annotations
 
 import base64
+from html import escape
 import os
 import re
 from pathlib import Path
@@ -51,6 +52,11 @@ def img_tag(raw: str, alt: str = "") -> Optional[str]:
     # 一条细带子，字全糊在一起。判断依据是宽高比，不依赖具体文件名。
     # alt 里写「大图」可把高度上限从 480px 放到 600px：周期表这类信息密度高的图
     # 缩到 480 就读不清拼音与电子排布了；默认仍用 480，避免普通流程图独占一页。
+    figure = re.match(r"^\{figure:(normal|large|page)\}\s*", alt)
+    plot_size = ""
+    if figure:
+        plot_size = " plot-" + figure.group(1)
+        alt = alt[figure.end():]
     tall = ""
     if "大图" in alt:
         alt = alt.replace("大图", "").strip()
@@ -64,8 +70,8 @@ def img_tag(raw: str, alt: str = "") -> Optional[str]:
             wide = " wide"
     except Exception:
         pass
-    cls = f' class="inline-figure{wide}{tall}"'
-    return f'<img{cls} src="{uri}" alt="{alt}">'
+    cls = f' class="inline-figure{wide}{tall}{plot_size}"'
+    return f'<img{cls} src="{uri}" alt="{escape(alt, quote=True)}">'
 
 
 def _pt(v: float) -> str:
@@ -121,6 +127,9 @@ def css_for(layout: Layout) -> str:
      否则一张图会独占一页、把前后文字挤成孤行。 */
   img.inline-figure.wide {{ max-height: 440px; width: auto; max-width: 100%; }}
   img.inline-figure.wide.tall {{ max-height: 560px; }}
+  img.inline-figure.plot-normal {{ width: auto; max-width: 65%; max-height: 380px; }}
+  img.inline-figure.plot-large {{ width: auto; max-width: 85%; max-height: 510px; }}
+  img.inline-figure.plot-page {{ width: auto; max-width: 100%; max-height: 640px; }}
   hr {{ border: 0; border-top: 1px solid #ccc; margin: 14px 0; }}
   .answer-line {{ font-size: {_pt(layout.answer_pt)}; }}
   .analysis {{ font-size: {_pt(layout.analysis_pt)}; line-height: 1.6; }}
@@ -146,10 +155,33 @@ def doc_head(title: str, layout: Layout, extra_css: str = "") -> str:
     )
 
 
+_TEXT_COLORS = {
+    "red": "#9e2636", "blue": "#17549a", "green": "#23754a",
+    "orange": "#9a4d08", "purple": "#70409b", "gray": "#555f69",
+}
+_COLOR_NAME = "|".join(_TEXT_COLORS)
+_COLOR_VALUE = rf"(?:#[0-9a-f]{{6}}|#[0-9a-f]{{3}}|{_COLOR_NAME})"
+_INLINE_COLOR = re.compile(rf":({_COLOR_NAME})\[([^\]\n]+)\]", re.I)
+_LEGACY_COLOR = re.compile(
+    rf"""<span\s+style\s*=\s*(["'])\s*color\s*:\s*({_COLOR_VALUE})\s*;?\s*\1\s*>([^\n]*?)</span\s*>""",
+    re.I,
+)
+
+
 def inline_md(text: str) -> str:
     """极简行内 Markdown；$...$ 公式与图片先摘出来，避免被加粗/代码规则改写。"""
     spans: List[str] = []
     imgs: List[str] = []
+    tags: List[str] = []
+
+    def hold_tag(tag):
+        tags.append(tag)
+        return f"\x02{len(tags) - 1}\x02"
+
+    def color(value, content):
+        value = value.lower()
+        value = _TEXT_COLORS.get(value, value)
+        return hold_tag(f'<span style="color:{value}">') + content + hold_tag("</span>")
 
     def hold(m):
         spans.append(m.group(0))
@@ -157,15 +189,20 @@ def inline_md(text: str) -> str:
 
     def hold_img(m):
         tag = img_tag(m.group(2), m.group(1))
-        imgs.append(tag if tag else m.group(0))
+        imgs.append(tag if tag else escape(m.group(0), quote=False))
         return f"\x01{len(imgs) - 1}\x01"
 
+    text = text.translate({0: None, 1: None, 2: None})
     text = re.sub(r"!\[([^\]]*)\]\(([^)]+)\)", hold_img, text)
     text = re.sub(r"\$\$[\s\S]+?\$\$|\$[^$\n]+?\$", hold, text)
-    text = text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+    text = re.sub(r"`(.+?)`", lambda m: hold_tag("<code>" + escape(m[1], quote=False) + "</code>"), text)
+    text = _LEGACY_COLOR.sub(lambda m: color(m[2], m[3]), text)
+    text = _INLINE_COLOR.sub(lambda m: color(m[1], m[2]), text)
+    text = escape(text, quote=False)
     text = re.sub(r"\*\*(.+?)\*\*", r"<strong>\1</strong>", text)
     text = re.sub(r"(?<!\*)\*([^*\n]+?)\*(?!\*)", r"<em>\1</em>", text)
-    text = re.sub(r"`(.+?)`", r"<code>\1</code>", text)
+    for i, tag in enumerate(tags):
+        text = text.replace(f"\x02{i}\x02", tag)
     for i, s in enumerate(spans):
         s = s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
         # 行内公式里的 `![…](…)` 不该被当图片，也不会成为占位符，无需处理

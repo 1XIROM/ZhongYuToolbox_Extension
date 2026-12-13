@@ -90,6 +90,27 @@ class TestRender(unittest.TestCase):
         self.assertIn("<strong>粗</strong>", out)
         self.assertIn("$a&lt;b$", out, "公式内的 < 要转义，但 $ 必须保留给 KaTeX")
 
+    def test_inline_colors_and_legacy_drafts(self):
+        self.assertEqual(inline_md(':red[**important** $a<b$]'),
+                         '<span style="color:#9e2636"><strong>important</strong> $a&lt;b$</span>')
+        self.assertEqual(inline_md('<span style="color: #9e2636;">legacy</span>'),
+                         '<span style="color:#9e2636">legacy</span>')
+        self.assertEqual(inline_md('`:red[code]`'), '<code>:red[code]</code>')
+        self.assertEqual(inline_md('$:red[math]$'), '$:red[math]$')
+        block = parse_answers('## Examples\n\n| Color | Text |\n|---|---|\n| :blue[key] | value |', general=True)[0]
+        self.assertIn('<td><span style="color:#17549a">key</span></td>', render_block(block))
+
+    def test_literal_and_unsafe_color_tags_stay_escaped(self):
+        for raw in ('<span style="color:red;background:url(x)">bad</span>',
+                    '<span style="color:red" onclick="bad()">bad</span>',
+                    '<img src=x onerror=bad()>', '![x](<script>)'):
+            with self.subTest(raw=raw):
+                out = inline_md(raw)
+                self.assertNotIn('<span', out)
+                self.assertNotIn('<img', out)
+                self.assertNotIn('<script>', out)
+                self.assertIn('&lt;', out)
+
     def test_answer_lines(self):
         blocks = parse_answers(SAMPLE)
         html = render_block(blocks[0])

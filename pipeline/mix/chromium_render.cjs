@@ -93,6 +93,11 @@ function openBrowser(executable, profile, noSandbox = false) {
       eventSession = sessionId;
       const page = (method, params) => call(method, params, sessionId);
       await page('Page.enable');
+      if (kind === 'diagram') {
+        await page('Network.enable');
+        await page('Network.setBlockedURLs', { urls: ['http://*', 'https://*'] });
+        await page('Emulation.setDeviceMetricsOverride', { width: 1000, height: 640, deviceScaleFactor: 2, mobile: false });
+      }
       const loaded = new Promise((resolve, reject) => { onLoad = resolve; loadedFailure = reject; });
       // Observe a rejection even when navigation fails before awaiting the load event.
       loaded.catch(() => {});
@@ -100,7 +105,7 @@ function openBrowser(executable, profile, noSandbox = false) {
       if (errorText) throw new Error(errorText);
       await loaded;
       const evaluated = await page('Runtime.evaluate', {
-        expression: `document.fonts.ready.then(() => ${kind === 'dom' ? 'document.documentElement.outerHTML' : 'true'})`,
+        expression: `document.fonts.ready.then(() => ${kind === 'dom' ? 'document.documentElement.outerHTML' : kind === 'diagram' ? 'document.body.dataset.diagramReady === "yes"' : 'true'})`,
         awaitPromise: true,
         returnByValue: true,
       });
@@ -109,6 +114,10 @@ function openBrowser(executable, profile, noSandbox = false) {
       }
       if (kind === 'dom') {
         await writeFile(output, evaluated.result.value, 'utf8');
+      } else if (kind === 'diagram') {
+        if (!evaluated.result.value) throw new Error('JSXGraph did not complete the diagram');
+        const { data } = await page('Page.captureScreenshot', { format: 'png' });
+        await writeFile(output, Buffer.from(data, 'base64'));
       } else {
         const { data } = await page('Page.printToPDF', {
           displayHeaderFooter: false, printBackground: true, preferCSSPageSize: true,
@@ -162,7 +171,7 @@ function renderer(executable, work) {
 async function daemon(executable, work, workspace) {
   const token = process.env.MIX_RENDER_TOKEN;
   if (!token || !workspace) throw new Error('renderer token or workspace missing');
-  const lanes = Object.fromEntries(["dom", "pdf"].map(kind => [kind, {
+  const lanes = Object.fromEntries(["dom", "pdf", "diagram"].map(kind => [kind, {
     engine: renderer(executable, join(work, kind)), queue: Promise.resolve(), waiting: 0,
   }]));
   const inside = (path) => {
@@ -183,7 +192,7 @@ async function daemon(executable, work, workspace) {
         if (raw.length > 32768) throw new Error('request too large');
       }
       const { kind, source, output } = JSON.parse(raw);
-      if (!['dom', 'pdf'].includes(kind) || !inside(source) || !inside(output)) throw new Error('invalid renderer request');
+      if (!['dom', 'pdf', 'diagram'].includes(kind) || !inside(source) || !inside(output)) throw new Error('invalid renderer request');
       const lane = lanes[kind];
       if (lane.waiting >= 4) {
         res.writeHead(503).end('render queue is full');
@@ -249,7 +258,7 @@ async function submit(port, kind, source, output) {
     await daemon(executable, source, output);
     return;
   }
-  if (!work || !['dom', 'pdf'].includes(kind)) throw new Error('expected browser, dom/pdf, source, output and work directory');
+  if (!work || !['dom', 'pdf', 'diagram'].includes(kind)) throw new Error('expected browser, dom/pdf/diagram, source, output and work directory');
   if (process.env.MIX_RENDER_PORT && process.env.MIX_RENDER_TOKEN) {
     await submit(Number(process.env.MIX_RENDER_PORT), kind, source, output);
     return;

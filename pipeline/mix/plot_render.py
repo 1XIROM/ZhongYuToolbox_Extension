@@ -76,28 +76,37 @@ def ticks(lo, hi):
     return [n * step for n in range(math.ceil(lo / step), math.floor(hi / step) + 1)]
 
 
+def figure_size(value):
+    size = value.get('size', 'normal') if isinstance(value, dict) else None
+    if size not in ('normal', 'large', 'page'):
+        raise ValueError('size must be normal, large, or page')
+    return size
+
+
 def draw(value, path):
     from PIL import Image, ImageDraw
 
-    if not isinstance(value, dict) or set(value) - {"x", "y", "curves", "label"}:
-        raise ValueError("请使用 x、y、curves 和可选的 label")
+    if not isinstance(value, dict) or set(value) - {"x", "y", "curves", "label", "size"}:
+        raise ValueError("请使用 x、y、curves 和可选的 label、size")
+    figure_size(value)
     xmin, xmax = interval(value.get("x"))
     ymin, ymax = interval(value.get("y"))
     span = ymax - ymin
     curves = value.get("curves")
     if not isinstance(curves, list) or not 1 <= len(curves) <= len(COLORS):
         raise ValueError("curves 必须包含 1 至 6 条曲线")
-    width, height = 1040, 592
+    scale = min(1040 / (xmax - xmin), 592 / span)
+    width, height = max(1, round((xmax - xmin) * scale)), max(1, round(span * scale))
     graph = Image.new("RGB", (width + 1, height + 1), "white")
     image = Image.new("RGB", (width + 140, height + 100), "white")
     grid, labels = ImageDraw.Draw(graph), ImageDraw.Draw(image)
     left, top = 90, 35
 
     def px(x):
-        return round((x - xmin) * width / (xmax - xmin))
+        return round((x - xmin) * scale)
 
     def py(y):
-        return round(max(-4, min(5, (ymax - y) / span)) * height)
+        return round(max(-4, min(5, (ymax - y) / span)) * span * scale)
 
     for x in ticks(xmin, xmax):
         pos = px(x)
@@ -169,6 +178,7 @@ def prepare(markdown, directory):
             if count > 6 or len(spec) > 6000 or end == len(lines):
                 raise ValueError("最多 6 张图，每块最多 6000 字符，且必须闭合围栏")
             value = json.loads(spec)
+            size = figure_size(value)
             label = value.get("label", "") if isinstance(value, dict) else ""
             if not isinstance(label, str) or len(label) > 80:
                 raise ValueError("label 最多 80 字")
@@ -183,7 +193,7 @@ def prepare(markdown, directory):
         except (ValueError, RecursionError) as exc:
             raise ValueError(f"第 {count} 幅函数图（草稿第 {index + 1} 行）：{exc}") from None
         label = re.sub(r"[^\w ，、。·＋−–—]", " ", label).strip()
-        output.append(f"\n![函数图 {count} {label}]({path.as_posix()})\n\n")
+        output.append(f"\n![{{figure:{size}}} 函数图 {count} {label}]({path.as_posix()})\n\n")
         expected[digest] += 1
         index = end + 1
     return "".join(output), expected

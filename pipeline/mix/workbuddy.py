@@ -1,6 +1,7 @@
 """One persistent WorkBuddy conversation for the mixed queue."""
 import base64
 import ctypes
+from datetime import datetime
 from ctypes import wintypes
 import hashlib
 import importlib.util
@@ -218,7 +219,7 @@ def bind(root, path, save):
     if not adapter.find_window("WorkBuddy", owner=lambda window: owned_by(window, exe)):
         if input("现在打开 WorkBuddy？[y/N] ").strip().lower() == "y":
             subprocess.Popen([str(exe)], cwd=exe.parent, close_fds=True)
-    print("请切到左侧置顶的专用会话。首次配置时，请先在该会话发送初始提示词。")
+    print("请切到左侧置顶的专用会话。首次配置时，请先在 WorkBuddy memory 中保存长期任务规范。")
     default_title = next(title for stem, title in INSTALLATIONS if f"{stem}.exe".casefold() == exe.name.casefold())
     title = input(f"WorkBuddy 窗口的完整标题 [{default_title}]：").strip() or default_title
     binding = {"exe": str(exe), "title": title}
@@ -252,7 +253,50 @@ def bind(root, path, save):
     print("已绑定 WorkBuddy 会话")
 
 
-def dispatcher(root, state, account, load, save, *, retry=False, selected=None, eligible=None):
+DEFAULT_RECEIPT_TIMEOUT = 25 * 60
+
+
+def receipt_started(path, log_path, receipt):
+    if isinstance(receipt.get("submitted_at"), (int, float)):
+        return receipt["submitted_at"]
+    # Old versions didn't store submission time. Prefer actual receipt logs to queue mtime.
+    try:
+        with log_path.open(encoding="utf-8") as log:
+            received = []
+            started = []
+            attempt = None
+            for line in log:
+                try:
+                    row = json.loads(line)
+                    if row.get("stage") == "task" and row.get("event") == "start":
+                        attempt = row.get("attempt")
+                    if row.get("event") != "start" or attempt != receipt.get("attempt"):
+                        continue
+                    if row.get("stage") == "workbuddy_receipt":
+                        received.append(datetime.fromisoformat(row["time"]).timestamp())
+                    elif row.get("stage") == "workbuddy_dispatch":
+                        started.append(datetime.fromisoformat(row["time"]).timestamp())
+                except (ValueError, TypeError, KeyError, AttributeError):
+                    continue
+            if received or started:
+                return min(received or started)
+    except FileNotFoundError:
+        pass
+    return path.stat().st_mtime
+
+
+def task_message(path):
+    message = path.read_text(encoding="utf-8")
+    first_line = message.partition("\n")[0]
+    # Older queue entries put the entire task contract before the appended standing rules.
+    if (first_line.startswith("检测到新笔记素材：")
+            and first_line.endswith("先写同目录临时文件，完成写入后再改名为指定的草稿文件。上传由混合版负责。")):
+        return first_line
+    return message
+
+
+def dispatcher(root, state, account, load, save, *, retry=False, selected=None, eligible=None,
+               timeout=DEFAULT_RECEIPT_TIMEOUT, on_expired=None, on_resumed=None):
     queue = state / "workbuddy-ready" / account
     binding_file = state / (account + "-workbuddy.json")
     delivery_file = queue / "delivery.json"
@@ -280,7 +324,23 @@ def dispatcher(root, state, account, load, save, *, retry=False, selected=None, 
             ready = [path for path in ready if path.stem in current]
         if not ready:
             return
-        active = next((path for path in ready if path.stem in entries), None)
+        for path in ready:
+            receipt = entries.get(path.stem)
+            if not receipt or receipt.get("status") == "expired":
+                continue
+            log_path = root / "logs" / "workbuddy" / (path.stem + ".jsonl")
+            started = receipt_started(path, log_path, receipt)
+            if "submitted_at" not in receipt:
+                receipt["submitted_at"] = started
+                save(delivery_file, entries)
+            if time.time() >= started + timeout:
+                if on_expired:
+                    on_expired(path.stem)
+                receipt["status"] = "expired"
+                save(delivery_file, entries)
+                next_notice = 0
+        active = next((path for path in ready if path.stem in entries
+                       and entries[path.stem].get("status") != "expired"), None)
         if active and not retry:
             item = entries[active.stem]
             if time.monotonic() >= next_notice:
@@ -289,7 +349,9 @@ def dispatcher(root, state, account, load, save, *, retry=False, selected=None, 
                     task_log.write("workbuddy_receipt", ok=False, diagnostic="draft_pending_or_delivery_uncertain")
                 next_notice = time.monotonic() + 60
             return
-        ready = [path for path in ready if selected is None or path.stem in selected]
+        ready = [path for path in ready if (selected is None or path.stem in selected)
+                 and (entries.get(path.stem, {}).get("status") != "expired"
+                      or (retry and selected is not None))]
         if not ready:
             return
         if active and active not in ready:
@@ -304,7 +366,7 @@ def dispatcher(root, state, account, load, save, *, retry=False, selected=None, 
                 if not binding:
                     event.update(waiting="binding_required")
                     next_notice = time.monotonic() + 30
-                    raise CloudError("发送初始提示词后，请用菜单 9 绑定会话")
+                    raise CloudError("准备好 WorkBuddy 长期任务规范后，请用菜单 9 绑定会话")
                 adapter = desktop_adapter(root)
                 proof = {}
 
@@ -319,11 +381,11 @@ def dispatcher(root, state, account, load, save, *, retry=False, selected=None, 
                 previous_receipt = entries.get(path.stem)
 
                 def before_submit():
-                    entries[path.stem] = {"status": "sending", "attempt": attempt}
+                    entries[path.stem] = {"status": "sending", "attempt": attempt, "submitted_at": time.time()}
                     save(delivery_file, entries)
 
                 ai_layout = Path(binding["exe"]).name.casefold() == "workbuddyai.exe"
-                ok, detail = adapter.send_message(path.read_text(encoding="utf-8"), wait=30, bound=bound,
+                ok, detail = adapter.send_message(task_message(path), wait=30, bound=bound,
                                                   ai_layout=ai_layout, before_submit=before_submit)
                 if not ok:
                     event.update(diagnostic="workbuddy_not_submitted", detail=detail)
@@ -335,10 +397,12 @@ def dispatcher(root, state, account, load, save, *, retry=False, selected=None, 
                         entries.pop(path.stem, None)
                     save(delivery_file, entries)
                     raise CloudError(f"WorkBuddy 未提交消息： {detail}")
-                if path.stem not in entries:
+                if entries.get(path.stem, {}).get("attempt") != attempt:
                     before_submit()
                 entries[path.stem]["status"] = "waiting_draft"
                 save(delivery_file, entries)
+                if previous_receipt and previous_receipt.get("status") == "expired" and on_resumed:
+                    on_resumed(path.stem)
                 task_log.write("workbuddy_receipt", event="start")
                 next_notice = time.monotonic() + 180
 
