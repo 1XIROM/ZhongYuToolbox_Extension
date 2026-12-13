@@ -27,7 +27,7 @@ WorkBuddy 在草稿的 `<!-- summary: … -->` 中拟定回答概述，由程序
 
 ### 配置 Codex
 
-C把 `pipeline/mix/model-keys.example.toml` 复制为 `model-keys.local.toml`，在 `[codex]` 填写自己的 Key、Responses API 基址和服务商分配的准确模型 ID。留空时沿用本机 Codex 的配置。见 [模型和代理设置](pipeline/mix/README.md#模型和代理)。
+把 `pipeline/mix/model-keys.example.toml` 复制为 `model-keys.local.toml`，在 `[codex]` 填写自己的 Key、Responses API 基址和服务商分配的准确模型 ID。留空时沿用本机 Codex 的配置。见 [模型和代理设置](pipeline/mix/README.md#模型和代理)。
 
 ### Toolbox 云笔记、在线作答与任务状态
 
@@ -75,7 +75,7 @@ cp web-toolbox/config.local.example.js web-toolbox/config.local.js
 
 - 里面出现的学校代码、接口域名属于学校自有信息，请在**自用或小范围分享**的前提下使用；
 - 如果你打算公开分发，建议自己再脱敏一遍（发布版曾提供 `build-repo.js` 的替换规则，见 [docs/sanitization.md](docs/sanitization.md)）；
-- 领创的 KEY/IV 与任何账号凭据都**不在**仓库里，这一点没有妥协。
+- 领创的 KEY/IV 与任何账号凭据都**不在**仓库里。
 
 ## 两条旧链（另有混合版，见顶部）
 
@@ -234,4 +234,4 @@ input/      从云端下载回来的笔记目录
 
 ## 其他
 
-本项目在DeepSeek和GPT 6.2 Sol的辅助下制作
+本项目在 DeepSeek V4.1 flash 1017 和 GPT 6.2 Sol 的辅助下制作
