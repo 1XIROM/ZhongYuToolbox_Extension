@@ -44,6 +44,86 @@ class DiagramTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'size must be'):
             diagram_render.compile_spec(dict(FUNCTION, size=['large']))
 
+    def test_ellipse_roundoff_at_declared_endpoints_keeps_both_vertices(self):
+        expr = 'sqrt(1-x^2/0.16)'
+        self.assertIsNone(diagram_render.expression(expr)(0.4))
+        items = diagram_render.compile_spec(dict(x=[-1, 1], y=[-2, 2], objects=[
+            dict(id='upper', type='function', expr=expr, domain=[-0.4, 0.4], ends=['closed', 'closed']),
+            dict(id='lower', type='function', expr='-' + expr, domain=[-0.4, 0.4]),
+        ]))['items']
+        curves = [item['points'] for item in items if item['type'] == 'curve']
+        self.assertEqual(len(curves), 2)
+        for points in curves:
+            self.assertEqual(points[0], [-0.4, 0.0])
+            self.assertEqual(points[-1], [0.4, 0.0])
+        self.assertIsNone(diagram_render.expression('sqrt(-1e-16)')(0))
+        with self.assertRaisesRegex(ValueError, 'no visible, finite curve'):
+            diagram_render.compile_spec(dict(x=[-1, 1], y=[-1, 1], objects=[
+                dict(id='invalid', type='function', expr='sqrt(-1e-16)', domain=[-1, 1]),
+            ]))
+
+    def test_ellipse_focal_chord_uses_constructed_points_and_marks_right_angle(self):
+        b = math.sqrt(2)
+        objects = [
+            dict(id='e', type='ellipse', a=2, b=b),
+            dict(id='A', type='ellipse_point', ellipse='e', at='minor+'),
+            dict(id='F1', type='ellipse_point', ellipse='e', at='focus-'),
+            dict(id='F2', type='ellipse_point', ellipse='e', at='focus+'),
+            dict(id='l', type='line', points=['A', 'F1'], visible=False),
+            dict(id='B', type='ellipse_intersection', ellipse='e', line='l', branch='last'),
+            dict(id='angle', type='angle', points=['F1', 'A', 'F2']),
+        ]
+        items = diagram_render.compile_spec(dict(x=[-3, 3], y=[-2, 2], objects=objects))['items']
+        self.assertFalse(any(item['type'] == 'line' for item in items))
+        curve = items[0]['points']
+        self.assertEqual(curve[0], curve[-1])
+        for x, y in curve:
+            self.assertAlmostEqual(x*x + 2*y*y, 4)
+        points = {item['label']: item['xy'] for item in items if item['type'] == 'point'}
+        self.assertAlmostEqual(points['B'][0], -4*b/3)
+        self.assertAlmostEqual(points['B'][1], -b/3)
+        self.assertAlmostEqual(math.dist(points['A'], points['F1']), 2)
+        self.assertAlmostEqual(math.dist(points['A'], points['F2']), 2)
+        self.assertEqual(len(items[-1]['points']), 3)
+
+    def test_translated_vertical_ellipse_intersections_and_diagnostics(self):
+        e = ([3, 5], 4, 2, 'y')
+        line = ([3, 0], [3, 10])
+        self.assertEqual(diagram_render.ellipse_intersection(e, line, 'first'), [3, 1])
+        self.assertEqual(diagram_render.ellipse_intersection(e, line, 'last'), [3, 9])
+        self.assertEqual(diagram_render.ellipse_intersection(e, line[::-1], 'last'), [3, 1])
+        self.assertEqual(diagram_render.ellipse_intersection(e, ([5, 0], [5, 10]), 'last'), [5, 5])
+        with self.assertRaisesRegex(ValueError, 'does not intersect'):
+            diagram_render.ellipse_intersection(e, ([6, 0], [6, 10]), 'first')
+        invalid = dict(id='e', type='ellipse', a=1, b=2)
+        with self.assertRaisesRegex(ValueError, 'object 1 .*Ellipse requires'):
+            diagram_render.compile_spec(dict(x=[-3, 3], y=[-2, 2], objects=[invalid]))
+
+    def test_required_figures_are_checked_per_question(self):
+        draft = '# 数学\n## 椭圆焦点弦\n证明。\n' + fence(GEOMETRY) + '## 分段函数\n求交点。\n'
+        with self.assertRaisesRegex(ValueError, '分段函数.*plot 或 diagram'):
+            diagram_render.require_figures(draft)
+        diagram_render.require_figures(draft + fence(FUNCTION))
+        diagram_render.require_figures(draft + '<!-- diagram: omit -->\n')
+        diagram_render.require_figures('# 数学\n## 计算\n求 $1+2$。\n')
+        with self.assertRaisesRegex(ValueError, '椭圆焦点弦.*diagram 围栏'):
+            diagram_render.require_figures('# 数学\n## 椭圆焦点弦\n~~~md\n```diagram\n{}\n```\n~~~\n')
+
+    def test_arc_uses_degrees_direction_and_closes_full_turn(self):
+        arc = dict(id='arc', type='arc', center='O', radius=2, start=0, sweep=-90)
+        design = dict(x=[-3, 3], y=[-3, 3], objects=[dict(id='O', type='point', xy=[1, 0]), arc])
+        points = diagram_render.compile_spec(design)['items'][1]['points']
+        self.assertEqual(points[0], [3, 0])
+        self.assertAlmostEqual(points[-1][0], 1)
+        self.assertAlmostEqual(points[-1][1], -2)
+        arc['sweep'] = 360
+        points = diagram_render.compile_spec(design)['items'][1]['points']
+        self.assertEqual(points[0], points[-1])
+        for value in (0, 361, -361):
+            arc['sweep'] = value
+            with self.assertRaisesRegex(ValueError, 'sweep'):
+                diagram_render.compile_spec(design)
+
     def test_geometry_uses_calculated_foot_and_circle(self):
         items = diagram_render.compile_spec(GEOMETRY)['items']
         foot = next(i for i in items if i.get('label') == 'H')

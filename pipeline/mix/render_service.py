@@ -2,6 +2,7 @@
 import contextlib
 import contextvars
 from concurrent.futures import ThreadPoolExecutor
+from hashlib import sha256
 import time
 import os
 import queue
@@ -75,6 +76,25 @@ class Renderer:
             self.folder = None
 
 
+PDF_REVISION = "pdf-layout-v1"
+
+
+def pdf_signature(html):
+    return PDF_REVISION + ":" + sha256(html.read_bytes()).hexdigest()
+
+
+def pdf_current(html, pdf, *, require_stamp=False):
+    try:
+        if pdf.stat().st_mtime_ns < html.stat().st_mtime_ns:
+            return False
+        stamp = pdf.with_suffix(".pdf.source")
+        if not stamp.exists():  # Existing PDFs predate the source signature.
+            return not require_stamp
+        return stamp.read_text(encoding="ascii") == pdf_signature(html)
+    except (OSError, ValueError):
+        return False
+
+
 class PdfJobs:
     """Convert checked HTML while the mixed watcher prepares the next answer."""
     def __init__(self, convert):
@@ -83,19 +103,20 @@ class PdfJobs:
         self.pending = {}
         self.pending_lock = threading.Lock()
 
-    def ready(self, html, pdf):
+    def ready(self, html, pdf, *, require_stamp=False):
         with self.pending_lock:
-            return self._ready(html, pdf)
+            return self._ready(html, pdf, require_stamp=require_stamp)
 
-    def _ready(self, html, pdf):
+    def _ready(self, html, pdf, *, require_stamp=False):
         future = self.pending.get(pdf)
         if future:
             if not future.done():
                 return False
             del self.pending[pdf]
             future.result()
-            return True
-        if pdf.is_file():
+            if pdf_current(html, pdf, require_stamp=require_stamp):
+                return True
+        if pdf_current(html, pdf, require_stamp=require_stamp):
             return True
         if sum(not future.done() for future in self.pending.values()) >= 2:
             return False

@@ -5,6 +5,7 @@
 """
 from __future__ import annotations
 
+from html import unescape
 import re
 import shutil
 from pathlib import Path
@@ -30,11 +31,11 @@ def math_expected(md_path: Optional[str]) -> int:
         text = Path(md_path).read_text(encoding="utf-8")
     except Exception:
         return 0
-    from .render import normalize_md
+    from .render import normalize_md, PROTECTED, prose_paragraphs
     text, _ = normalize_md(text)
-    # 标题行不参与渲染公式，计数时排除
-    body = "\n".join(ln for ln in text.splitlines() if not ln.startswith("## "))
-    return len(re.findall(r"\$\$[\s\S]+?\$\$|\$[^$\n]+?\$", body))
+    return sum(not match["tick"] for prose, part in prose_paragraphs(text) if prose
+               for line in part.splitlines() if not line.startswith(("# ", "## "))
+               for match in PROTECTED.finditer(line))
 
 
 def check_html(html_path, md_path: Optional[str] = None, *, general: bool = False) -> Tuple[bool, List[str], dict]:
@@ -64,9 +65,23 @@ def check_html(html_path, md_path: Optional[str] = None, *, general: bool = Fals
         problems.append("缺少强制分页规则（break-before: page），打印会挤在一起")
     if stats["katex_error"]:
         problems.append(f"有 {stats['katex_error']} 个公式渲染报错")
-    left = re.findall(r"\$[^$\n]{1,120}\$", text)
+    from .render import MATH
+    visible = re.sub(r"<!--.*?-->|<(annotation|math|pre|code|script)\b[^>]*>.*?</\1>", "", body, flags=re.S | re.I)
+    visible = unescape(re.sub(r"<[^>]+>", "\n", visible))
+    left = MATH.search(visible) or re.search(r"\\(?:dfrac|frac|sqrt|begin|end|left|right|cdot|angle)\b", visible)
     if left:
-        problems.append(f"有 {len(left)} 处未渲染的 $...$ 源码，例：{left[0][:40]}")
+        problems.append(f"有未渲染的公式源码，例：{left[0][:40]}")
+    for index, table in enumerate(re.findall(r"<table\b[^>]*>(.*?)</table>", body, re.S), 1):
+        counts = [len(re.findall(r"<t[hd]\b", row)) for row in re.findall(r"<tr\b[^>]*>(.*?)</tr>", table, re.S)]
+        for row, count in enumerate(counts[1:], 2):
+            if count != counts[0]:
+                problems.append(f"第 {index} 张表第 {row} 行有 {count} 列，表头有 {counts[0]} 列")
+    if md_path and not general:
+        from .render import normalize_md, parse_answers
+        draft, _ = normalize_md(Path(md_path).read_text(encoding="utf-8-sig")) if Path(md_path).is_file() else ("", [])
+        for index, block in enumerate(parse_answers(draft), 1):
+            if not block["auxiliary"] and (not block["answer"] or not block["why"]):
+                problems.append(f"题块 {index} 缺少有效答案或解析")
     expect = math_expected(md_path)
     stats["math_expected"] = expect
     if expect and stats["katex"] < expect:

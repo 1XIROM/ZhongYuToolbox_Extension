@@ -149,3 +149,84 @@ test('B06 a legacy task success event does not erase a scheduled retry', () => {
         assert.equal(Date.parse(tasks[0].retryAt), 1890000000000);
     } finally { fs.rmSync(root, { recursive:true, force:true }); }
 });
+
+
+test('an orphaned WorkBuddy receipt stops showing as active once its deadline has passed', () => {
+    const root = temp();
+    const started = Date.parse('2026-12-15T09:46:54.517Z');
+    const account = 'a'.repeat(64);
+    const ids = { legacy: '1'.repeat(20), custom: '2'.repeat(20), managed: '3'.repeat(20), received: '4'.repeat(20) };
+    try {
+        write(root, `state/${account}.json`, { source: { route: 'workbuddy', task_id: ids.managed } });
+        for (const [kind, id] of Object.entries(ids)) {
+            const events = [
+                { time: new Date(started).toISOString(), stage: 'task', event: 'start' },
+                { time: new Date(started).toISOString(), stage: 'workbuddy_receipt', event: 'start',
+                    ...(kind === 'custom' ? { deadline_at: (started + 10_000) / 1000 } : {}) },
+                { time: new Date(started).toISOString(), stage: 'task', ok: true }
+            ];
+            if (kind === 'received') events.push({ stage: 'workbuddy_receipt', ok: true });
+            write(root, `logs/workbuddy/${id}.jsonl`, events.map(row => JSON.stringify(row)).join('\n'));
+        }
+        const row = (kind, elapsed) => api.buildStatus(root, started + elapsed).tasks.find(item => item.id === ids[kind]);
+        assert.equal(row('legacy', 25 * 60_000 - 1).status, '\u5904\u7406\u4e2d');
+        assert.equal(row('legacy', 25 * 60_000).error, 'TaskTimeout');
+        assert.equal(row('legacy', 25 * 60_000).status, '\u5df2\u8df3\u8fc7\uff08\u8d85\u65f6\uff09');
+        assert.equal(row('custom', 10_000).error, 'TaskTimeout');
+        assert.equal(row('custom', 10_000).stage, '等待 WorkBuddy 草稿');
+        assert.equal(row('managed', 25 * 60_000).status, '\u5904\u7406\u4e2d');
+        assert.equal(row('received', 25 * 60_000).error, '');
+    } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});
+
+
+test('page preview failure keeps the PDF and HTML links and only exposes a safe diagnostic', async (t) => {
+    const http = require('node:http');
+    const child = require('node:child_process');
+    const root = temp();
+    const id = 'a'.repeat(20);
+    write(root, `state/${'1'.repeat(64)}.json`, { task: { route: 'codex', task_id: id } });
+    write(root, `output/codex/${id}.pdf`, '%PDF fixture');
+    write(root, `output/codex/${id}.html`, '<p>fixture</p>');
+    write(root, 'page_images.py', 'fixture preview component');
+    const stub = t.mock.method(child, 'execFile', (exe, args, options, done) => {
+        assert.equal(options.cwd, fs.realpathSync(root));
+        done(Object.assign(new Error('private command line'), { code: 1 }), Buffer.alloc(0),
+            Buffer.from("private system path\nModuleNotFoundError: No module named 'pymupdf'"));
+    });
+    const server = http.createServer((req, res) => api.handle(req, res, root));
+    await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+    const request = (action, params = '') => new Promise((resolve, reject) => {
+        http.get(`http://127.0.0.1:${server.address().port}/api/task-center/${action}?route=codex&id=${id}${params}`, res => {
+            let text = '';
+            res.setEncoding('utf8');
+            res.on('data', chunk => text += chunk);
+            res.on('end', () => resolve([res.statusCode, text]));
+            res.on('error', reject);
+        }).on('error', reject);
+    });
+    try {
+        const [status, text] = await request('detail');
+        const detail = JSON.parse(text);
+        assert.equal(status, 200);
+        assert.deepEqual(detail.pages, []);
+        assert.equal(detail.pdf, true);
+        assert.equal(detail.html, true);
+        assert.equal(detail.previewError.code, 'preview_dependencies_missing');
+        assert.doesNotMatch(text, /private (?:command|system)/);
+        assert.deepEqual(await request('pdf'), [200, '%PDF fixture']);
+        assert.deepEqual(await request('html'), [200, '<p>fixture</p>']);
+        stub.mock.mockImplementation((exe, args, options, done) => {
+            done(Object.assign(new Error('private path'), { code: 2 }), Buffer.alloc(0), Buffer.from('PREVIEW_PDF_CHANGED\n'));
+        });
+        const [pageStatus, page] = await request('page', '&page=1&format=png');
+        assert.equal(pageStatus, 409);
+        assert.equal(JSON.parse(page).code, 'preview_pdf_changed');
+    } finally {
+        await new Promise(resolve => server.close(resolve));
+        const pathChecked = fs.realpathSync(root);
+        if (path.basename(pathChecked).startsWith('mix-status-') && path.dirname(pathChecked) === fs.realpathSync(os.tmpdir())) {
+            fs.rmSync(pathChecked, { recursive: true, force: true });
+        }
+    }
+});

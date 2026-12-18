@@ -129,10 +129,62 @@ class TestRender(unittest.TestCase):
     def test_analysis_font_size(self):
         self.assertIn("14pt", css_for(Layout(analysis_pt=14)))
 
+    def test_table_formula_code_and_escaped_pipes_preserve_columns(self):
+        from answer_pipeline.render import split_row
+
+        self.assertEqual(split_row(r"| $|x|$ | `a|b` | c\|d | end |"),
+                         ["$|x|$", "`a|b`", "c|d", "end"])
+        self.assertEqual(split_row(r"left | right\|"), ["left", "right|"])
+        html = inline_md("Price $5 and $10. Code `x=$a$`.")
+        self.assertIn("Price $5 and $10. Code <code>x=$a$</code>.", html)
+
+    def test_numbered_solution_steps_get_visual_emphasis(self):
+        draft = ('## 第 1 题（计算题）\n**答案**：1。\n**解析**\n'
+                 '① 由题意列式。\n$x=1$\n② 核对结果。\n')
+        html = render_block(parse_answers(draft)[0])
+        self.assertEqual(html.count('class="solution-step"'), 2)
+        self.assertIn('class="solution-step-number">①</span>由题意列式。', html)
+        self.assertIn('<p class="equation-step">$x=1$</p>', html)
+        general = render_block(parse_answers('## 列表\n① 普通说明', general=True)[0])
+        self.assertNotIn('solution-step', general)
+
+    def test_math_and_physics_center_only_standalone_equations(self):
+        draft = ("## 计算\n**答案**：略\n**解析**\n解释 $x=1$ 保持行内。\n"
+                 "$x=1$。\n$v=v_0+at$\n**补充理解**\n### 本题思路\n先列方程，再代入。")
+        block = parse_answers(draft)[0]
+        for title in ("数学 · 方程", "物理 · 运动"):
+            html = render_block(block, title)
+            self.assertEqual(html.count('class="equation-step"'), 2)
+            self.assertIn('<p>解释 $x=1$ 保持行内。</p>', html)
+            self.assertIn('<h3 class="supplement-heading">补充理解</h3>', html)
+            self.assertIn('<h3 class="reasoning-origin">本题思路</h3>', html)
+        self.assertNotIn('class="equation-step"', render_block(block, "化学 · 方程"))
+        self.assertNotIn('class="equation-step"', render_block(parse_answers(draft, general=True)[0]))
+        self.assertIn('p.equation-step { text-align: center;', css_for(Layout()))
+
+    def test_named_steps_and_reasoning_origin_only_in_schoolwork(self):
+        draft = "## 椭圆题\n**答案**：见解析\n**解析**\n### 步骤 1｜根据线段比设未知数\n列出距离和。\n### 步骤 2：判断直角\n用勾股定理的逆定理。\n**补充理解**\n### 思路来源\n比例已知，实际长度未知。\n**高中范围**：几何"
+        schoolwork = render_block(parse_answers(draft)[0])
+        self.assertIn('<h3 class="solution-step"><span class="solution-step-number">1</span>根据线段比设未知数</h3>', schoolwork)
+        self.assertIn('<h3 class="reasoning-origin">思路来源</h3>', schoolwork)
+        self.assertIn('<p>列出距离和。</p>', schoolwork)
+        general = render_block(parse_answers(draft, general=True)[0])
+        self.assertNotIn('class="solution-step"', general)
+        self.assertNotIn('class="reasoning-origin"', general)
+
+    def test_reasoning_origin_preceding_supplement_is_placed_inside_it(self):
+        draft = ("## 计算\n**答案**：略\n**解析**\n先列方程。\n"
+                 "### 本题思路\n关键是把条件化为等式。\n**补充理解**\n需检查方程的定义域。\n"
+                 "**高中范围**：基本方程。")
+        html = render_block(parse_answers(draft)[0])
+        self.assertLess(html.index('>补充理解<'), html.index('>本题思路<'))
+        self.assertLess(html.index('>本题思路<'), html.index('关键是把条件化为等式。'))
+        self.assertEqual(html.count('>补充理解<'), 1)
+
     def test_scope_blockquote(self):
         blocks = parse_answers(SAMPLE)
         html = render_block(blocks[0])
-        self.assertIn("<blockquote>高中范围：", html)
+        self.assertIn('<blockquote class="scope">高中范围：', html)
 
     def test_one_section_per_block(self):
         body = render_body(parse_answers(SAMPLE), "标题")

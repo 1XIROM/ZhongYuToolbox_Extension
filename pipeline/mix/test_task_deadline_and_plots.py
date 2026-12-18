@@ -122,7 +122,7 @@ class TaskStateTests(unittest.TestCase):
 
     def test_workbuddy_uses_summary_for_numbered_and_unnumbered_uploads(self):
         cases = (
-            ('04.1 原题', '04.1 计算位移', False, False),
+            ('04.1 原题', '04.1 答·计算位移', False, False),
             ('电场线', '电场线 计算位移', False, False),
             ('运动图像', '运动图像 计算位移', True, False),
             ('已有结果', None, True, True),

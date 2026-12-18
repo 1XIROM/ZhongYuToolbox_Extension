@@ -82,6 +82,23 @@ class MixedRuntimeTests(unittest.TestCase):
             self.assertIsNone(workbuddy.bound_window(adapter, binding))
             verify.assert_not_called()
 
+    def test_workbuddy_classic_menu_binds_the_pinned_conversation(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            exe = root / "WorkBuddy.exe"
+            exe.touch()
+            path = root / "binding.json"
+            with (patch.object(workbuddy, "desktop_adapter") as make_adapter,
+                  patch.object(workbuddy, "executable", return_value=str(exe)),
+                  patch.object(workbuddy, "process_identity", return_value=[3, 0, 1]),
+                  patch.object(workbuddy, "conversation_matches", return_value=True) as verify,
+                  patch("builtins.input", side_effect=["", "", "y", "云笔记哨兵"])):
+                make_adapter.return_value.find_window.return_value = (43, "WorkBuddy", None)
+                workbuddy.bind(root, path, pipeline.save)
+                binding = pipeline.load(path)
+                self.assertEqual(binding["conversation_title"], "云笔记哨兵")
+                verify.assert_called_once_with(make_adapter.return_value, 43, "云笔记哨兵")
+
     def test_workbuddy_header_change_invalidates_ocr_proof(self):
         with (patch.object(workbuddy, "desktop_adapter") as make_adapter,
               patch.object(workbuddy.subprocess, "run") as ocr):
@@ -120,7 +137,8 @@ class MixedRuntimeTests(unittest.TestCase):
                 f'素材目录：{root / "input" / "workbuddy" / task}',
                 "本轮图片：无。先读原生正文，再逐张查看本轮清单中的图片。",
             "平面几何、圆锥曲线和以图像关系为核心的题默认按 memory 的绘图规范配图。",
-                f"草稿路径：{draft}（Markdown 写完后从同目录临时文件改名，不自行上传）。",
+                f"草稿路径：{draft}（草稿写完后从同目录临时文件改名，不自行上传）。",
+                "正常作答时，数学和物理算式逐式独占一行；每个题块的补充理解写「### 本题思路」。",
             ])
 
     def test_workbuddy_legacy_queue_dispatch_omits_standing_rules(self):
@@ -199,7 +217,8 @@ class MixedRuntimeTests(unittest.TestCase):
                 self.assertEqual(pipeline.load(delivery)[first]["submitted_at"], 100)
                 adapter.return_value.send_message.assert_not_called()
                 now.return_value = 110
-                pipeline.workbuddy_scan("acct", timeout=10)()
+                # A previously submitted note can disappear from the latest cloud listing.
+                pipeline.workbuddy_scan("acct", eligible=lambda: {second}, timeout=10)()
                 self.assertEqual(pipeline.load(book)[first]["timed_out"]["stage"], "workbuddy_receipt")
                 self.assertEqual(pipeline.load(delivery)[first]["status"], "expired")
                 self.assertEqual(adapter.return_value.send_message.call_args.args[0], second)

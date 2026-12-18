@@ -79,8 +79,12 @@ test('R02/B04 manual and automatic PDF upload share a lock and keep a per-call f
         localStorage:{getItem:()=> 'token'},swal(){}});
     vm.runInContext(script('pdf-upload.js'),context);
     const conversions=[]; const saved=[]; const wait=deferred();
+    const page = { blob: new Blob(["webp"], {type:"image/webp"}), pngBlob: new Blob(["png"], {type:"image/png"}) };
     Object.assign(context,{isTokenValid:()=>true, getUserId:async()=> 'fake-user',
-        loadTemplateFiles:async()=>({'page_router.bin':{}}),
+        loadTemplateFiles:async()=>({'page_router.bin':page.blob}),
+        createImageBitmap:async()=>({width:2880,height:1759,close(){}}),
+        patchTemplatesForPage:async()=>new Proxy({}, {get:()=>page.blob}),
+        blobToMd5:async()=>"fixture",
         convertPdfToImages:async (file,onProgress,auto,rotation)=>{conversions.push({file,auto,rotation});return wait.promise;},
         uploadToOss:async()=> 'https://storage.invalid/fixture', saveResourceList:async()=>{},
         saveNote:async(user,id,title)=>{saved.push({id,title});}, updatePdfProgress(){}});
@@ -92,7 +96,7 @@ test('R02/B04 manual and automatic PDF upload share a lock and keep a per-call f
     const busy = await context.uploadPdfFile({name:'auto.pdf'},'auto','auto-id-123');
     assert.equal(busy.ok,false);
     assert.equal(button.disabled,true);
-    wait.resolve([]);
+    wait.resolve([page]);
     const result=await manual;
     assert.equal(result.ok,true);
     assert.equal(result.fileId,saved[0].id);

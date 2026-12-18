@@ -646,6 +646,8 @@ async function renderPdfLocally(pdfFile, onProgress, autoRotate, rotation) {
     var total = pdf.numPages;
     var images = [];
     var rotatedPages = [];
+    if (total < 1 || total > 200) { await pdf.destroy(); throw new Error('仅支持 1～200 页，请拆分 PDF'); }
+    var stagedBytes = 0;
 
     try {
         for (var p = 1; p <= total; p++) {
@@ -719,6 +721,8 @@ async function renderPdfLocally(pdfFile, onProgress, autoRotate, rotation) {
                 canvas.toBlob(function (b) { resolve(b); }, 'image/png');
             });
 
+            stagedBytes += blob.size + (pngBlob?.size || 0);
+            if (stagedBytes > 768 * 1024 * 1024) throw new Error('暂存页图过大，请拆分 PDF');
             images.push({ pageNum: p, blob: blob, pngBlob: pngBlob, url: 'local://page/' + p });
             if (onProgress) onProgress(p / total * 0.95, p, total);
         }
@@ -959,6 +963,7 @@ async function looksLikePdf(file) {
 var PDF_MAX_BYTES = 50 * 1024 * 1024;
 
 async function handlePdfSelect(event) {
+    preparedPdfPages = null;
     var file = event.target.files[0];
     const selection = ++pdfSelection;
     ++pdfRotationRequest;
@@ -1030,6 +1035,53 @@ async function getUserId() {
 
 // ==================== 主流程 ====================
 
+// The manual preview and upload share one batch of immutable encoded blobs.
+let preparedPdfPages;
+async function validatedPdfPages(file, angles, autoRotate, fillRotate, progress) {
+    const key = JSON.stringify([angles, autoRotate, fillRotate]);
+    if (preparedPdfPages?.file === file && preparedPdfPages.key === key) return preparedPdfPages.promise;
+    const entry = { file, key, promise: null };
+    entry.promise = (async () => {
+        const pages = await convertPdfToImages(file, progress, autoRotate, { angles, fillRotate });
+        if (!pages.length || pages.length > 200) throw new Error('仅支持 1～200 页，请拆分 PDF');
+        let bytes = 0;
+        for (const [i, page] of pages.entries()) {
+            try {
+                if (page.blob?.type !== 'image/webp') throw new Error('WebP 编码失败');
+                if (!page.pngBlob) page.pngBlob = await toPngBlob(page.blob);
+                if (page.pngBlob?.type !== 'image/png') throw new Error('PNG 编码失败');
+                bytes += page.blob.size + page.pngBlob.size;
+                if (bytes > 768 * 1024 * 1024) throw new Error('暂存页图过大，请拆分 PDF');
+                for (const image of [page.blob, page.pngBlob]) {
+                    const bitmap = await createImageBitmap(image);
+                    try {
+                        if (!bitmap.width || !bitmap.height || (page.width && (bitmap.width !== page.width || bitmap.height !== page.height)))
+                            throw new Error('图片尺寸不一致');
+                        page.width = bitmap.width; page.height = bitmap.height;
+                    } finally { bitmap.close(); }
+                }
+            } catch (error) { throw new Error(`第 ${i + 1} 页未通过图片校验：${error.message}`); }
+        }
+        return pages;
+    })();
+    preparedPdfPages = entry;
+    try { return await entry.promise; }
+    catch (error) { if (preparedPdfPages === entry) preparedPdfPages = null; throw error; }
+}
+
+async function previewFinalPdfPages() {
+    if (!pdfSelectionReady || pdfRotBusy || !currentPdfFile) { swal('请先选择 PDF 并等待预览就绪'); return; }
+    if (typeof window.pdfjsLib?.getDocument !== 'function') { swal('本机 PDF 渲染组件未加载，无法离线预览'); return; }
+    const file = currentPdfFile;
+    const angles = pdfRotState?.file === file ? [...pdfRotState.angles] : [];
+    const pane = window.pagePreview.open(file.name, '本机预览 · 不会提交笔记');
+    try {
+        const pages = await validatedPdfPages(file, angles, isAutoRotateOn(), isFillRotateOn());
+        pane.show(pages, (page, format) => format === 'png' ? pages[page - 1].pngBlob : pages[page - 1].blob,
+            '按当前旋转设置编码；设置不变时上传复用同一批图片');
+    } catch (error) { pane.show([], null, error.message); }
+}
+
 async function uploadPdfAsNote() {
     if (!pdfSelectionReady || pdfRotBusy) { swal('请先选择 PDF 并等待预览就绪'); return; }
     const result = await uploadPdfFile(currentPdfFile, document.getElementById('pdfNoteName').value.trim(),
@@ -1061,9 +1113,9 @@ async function uploadPdfFile(file, noteName, customFileId, angles = []) {
 
         // 步骤2：PDF转图片
         updatePdfProgress(15, autoRotate ? '正在转换PDF（自动旋转已开启）...' : '正在转换PDF...');
-        const pages = await convertPdfToImages(file, function(p, c, t) {
+        const pages = await validatedPdfPages(file, rotation.angles, autoRotate, rotation.fillRotate, function(p, c, t) {
             updatePdfProgress(15 + p * 30, '转换PDF：第 ' + c + '/' + t + ' 页');
-        }, autoRotate, rotation);
+        });
         if (pages.rotatedPages && pages.rotatedPages.length) {
             updatePdfProgress(46, '已旋转 ' + pages.rotatedPages.length + ' 页：第 '
                 + pages.rotatedPages.join('、') + ' 页');

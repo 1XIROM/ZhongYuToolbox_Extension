@@ -12,6 +12,7 @@
 from __future__ import annotations
 
 import base64
+import json
 from html import escape
 import os
 import re
@@ -79,7 +80,19 @@ def _pt(v: float) -> str:
 
 
 def css_for(layout: Layout) -> str:
+    reader = """
+  .analysis { line-height: 1.5; }
+  .analysis p { margin-bottom: 6px; }
+  .answer-line { line-height: 1.45; border-left: 3px solid #43566d; padding-left: .55em; }
+  .figure figcaption { font-size: 13pt; text-align: center; }
+  .phase-next { break-after: avoid; font-size: 13pt; color: #334155; }
+  .answer-phase { padding: 0; }
+  .phase-next[hidden] { display: none; }
+  @media print { .phase-next { break-after: auto; } }
+""" if layout.reader else ""
+    capacity = f"--reader-page-height: {usable_height_px(layout):g}px;" if layout.reader else ""
     return f"""
+  :root {{ {capacity} }}
   @page {{ size: {layout.page_size}; margin: {layout.page_margin}; }}
   * {{ box-sizing: border-box; }}
   body {{ margin: 0; padding: 24px; background: {layout.page_bg};
@@ -110,7 +123,11 @@ def css_for(layout: Layout) -> str:
   pre {{ border: 1px solid #ccc; padding: 8px; white-space: pre-wrap; }}
   table {{ border-collapse: collapse; width: 100%; margin: 6px 0 12px; font-size: .92em; }}
   th, td {{ border: 1px solid #8d8d8d; padding: 4px 7px; text-align: left; vertical-align: top; }}
+  table {{ table-layout: fixed; }}
+  th, td, pre, p {{ overflow-wrap: anywhere; }}
   th {{ font-weight: 700; }}
+  .analysis:has(+ .scope) > :last-child {{ break-after: avoid; }}
+  .analysis h3 + :has(+ .figure), .analysis .figure:has(+ .figure-caption) {{ break-after: avoid; }}
   /* 表格跨页时：整行不切开，表头在下一页重复一次，否则续页的表会没有列名 */
   tr {{ break-inside: avoid; page-break-inside: avoid; }}
   thead {{ display: table-header-group; }}
@@ -134,6 +151,19 @@ def css_for(layout: Layout) -> str:
   .answer-line {{ font-size: {_pt(layout.answer_pt)}; }}
   .analysis {{ font-size: {_pt(layout.analysis_pt)}; line-height: 1.6; }}
   .analysis p {{ margin: 0 0 10px; }}
+  p.equation-step {{ text-align: center; margin: .28em 0 .45em;
+    break-inside: avoid; page-break-inside: avoid; }}
+  .analysis .supplement-heading {{ break-after: avoid; page-break-after: avoid; }}
+  .analysis .solution-step {{ margin: .72em 0 .42em; padding: .23em .55em;
+    font-size: 1.02em; font-weight: 700; color: #173753; background: #eaf2f9;
+    border-left: .2em solid #286092; break-inside: avoid; break-after: avoid; page-break-after: avoid;
+    -webkit-print-color-adjust: exact; print-color-adjust: exact; }}
+  .solution-step-number {{ display: inline-block; min-width: 1.55em; line-height: 1.45;
+    padding: 0 .22em; border-radius: .2em; text-align: center; font-size: .88em;
+    font-weight: 700; background: #245480; color: #fff; margin-right: .52em; }}
+  .analysis .reasoning-origin {{ margin-bottom: .45em; padding: .24em .55em; border-left: .2em solid #29725e;
+    color: #164d3d; background: #eaf5ef; break-after: avoid; page-break-after: avoid;
+    -webkit-print-color-adjust: exact; print-color-adjust: exact; }}
   sub, sup {{ font-size: .8em; }}
   .katex {{ font-size: 1.06em; white-space: nowrap; }}
   .katex-display {{ margin: 8px 0; }}
@@ -144,7 +174,7 @@ def css_for(layout: Layout) -> str:
       background: transparent; box-shadow: none; }}
     .page + .page {{ border-top: 0; margin-top: 0; padding-top: 0; }}
   }}
-"""
+""" + reader
 
 
 def doc_head(title: str, layout: Layout, extra_css: str = "") -> str:
@@ -166,6 +196,12 @@ _LEGACY_COLOR = re.compile(
     rf"""<span\s+style\s*=\s*(["'])\s*color\s*:\s*({_COLOR_VALUE})\s*;?\s*\1\s*>([^\n]*?)</span\s*>""",
     re.I,
 )
+
+
+CODE = re.compile(r"(?P<tick>`+)(?!`)[^\n]*?(?<!`)(?P=tick)(?!`)")
+MATH = re.compile(r"(?<!\\)\$\$[\s\S]+?\$\$|(?<![\\$])\$(?![\s$])[^$`\n]+?(?<![\\\s])\$(?![\d$])")
+PROTECTED = re.compile(f"{CODE.pattern}|{MATH.pattern}")
+FENCE = re.compile(r"^(`{3,}|~{3,})")
 
 
 def inline_md(text: str) -> str:
@@ -194,8 +230,8 @@ def inline_md(text: str) -> str:
 
     text = text.translate({0: None, 1: None, 2: None})
     text = re.sub(r"!\[([^\]]*)\]\(([^)]+)\)", hold_img, text)
-    text = re.sub(r"\$\$[\s\S]+?\$\$|\$[^$\n]+?\$", hold, text)
-    text = re.sub(r"`(.+?)`", lambda m: hold_tag("<code>" + escape(m[1], quote=False) + "</code>"), text)
+    text = PROTECTED.sub(lambda m: hold_tag("<code>" + escape(
+        m[0][len(m["tick"]):-len(m["tick"])], quote=False) + "</code>") if m["tick"] else hold(m), text)
     text = _LEGACY_COLOR.sub(lambda m: color(m[2], m[3]), text)
     text = _INLINE_COLOR.sub(lambda m: color(m[1], m[2]), text)
     text = escape(text, quote=False)
@@ -220,9 +256,41 @@ def split_row(line: str) -> List[str]:
     s = line.strip()
     if s.startswith("|"):
         s = s[1:]
-    if s.endswith("|"):
-        s = s[:-1]
-    return [c.strip() for c in s.split("|")]
+    cells = []
+    end = 0
+    protected = iter(PROTECTED.finditer(s))
+    span = next(protected, None)
+    for sep in re.finditer(r"(?<!\\)(?:\\\\)*\|", s):
+        pos = sep.end() - 1
+        while span and span.end() <= pos:
+            span = next(protected, None)
+        if span and span.start() <= pos:
+            continue
+        cells.append(s[end:pos].strip())
+        end = pos + 1
+    if end != len(s) or not cells:
+        cells.append(s[end:].strip())
+    return [re.sub(r"\\\||" + PROTECTED.pattern, lambda m: m[0] if m[0] != r"\|" else "|", c)
+            for c in cells]
+
+
+MATH_INPUT = re.compile(r"(?<!\\)\$\$([^$]+?)\$\$|\\\[([\s\S]+?)\\\]|\\\(([\s\S]+?)\\\)|"
+                        r"(?<![\\$])\$(?![\s$])([^$`\n]+?(?:\n(?![ \t]*(?:\n|#|\*\*|```|~~~))[^$`\n]+?)+)(?<!\\)\$(?![\d$])")
+
+
+def prose_paragraphs(text):
+    """Yield Markdown chunks, protecting fenced examples and paragraph boundaries."""
+    fence = None
+    for part in re.split(r"(?m)(^\s*(?:`{3,}|~{3,})[^\n]*\n?|\n[ \t]*\n)", text):
+        marker = FENCE.match(part.lstrip())
+        if marker:
+            if fence and marker[0].startswith(fence) and not part.lstrip()[len(marker[0]):].strip():
+                fence = None
+            else:
+                fence = fence or marker[0]
+            yield False, part
+        else:
+            yield fence is None, part
 
 
 def normalize_md(md_text: str) -> tuple:
@@ -241,44 +309,47 @@ def normalize_md(md_text: str) -> tuple:
     fixes: List[str] = []
     out = md_text
 
-    n = len(re.findall(r"\$\$[\s\S]+?\$\$", out))
-    if n:
-        out = re.sub(r"\$\$([\s\S]+?)\$\$",
-                     lambda m: "$" + re.sub(r"\s*\n\s*", " ", m.group(1)).strip() + "$", out)
-        fixes.append(f"{n} 处 `$$…$$` 改成行内 `$…$`")
+    count = 0
 
-    for pat, label in ((r"\\\[([\s\S]+?)\\\]", "\\[ \\]"), (r"\\\(([\s\S]+?)\\\)", "\\( \\)")):
-        got = re.findall(pat, out)
-        if got:
-            out = re.sub(pat, lambda m: "$" + m.group(1).strip() + "$", out)
-            fixes.append(f"{len(got)} 处 `{label}` 改成 `$…$`")
+    def flatten(match):
+        groups = match.groups()[1:]
+        source = match[0]
+        nonlocal count
+        tex = next((group for group in groups if group is not None), None)
+        if tex is None:
+            return source
+        if groups[3] and not re.search(r"[\\_^=]|[+−<>]", tex):
+            return source
+        count += 1
+        # Retain explicit TeX line breaks and alignment; remove Markdown line breaks.
+        return "$" + re.sub(r"\s*\n\s*", " ", tex).strip() + "$"
 
-    new, k = re.subn(r"\*\*(答案|解析|高中范围|关键结果)\s*[：:]\s*\*\*\s*[：:]?\s*",
-                     lambda m: f"**{m.group(1)}**：", out)
-    if k:
-        out = new
-        fixes.append(f"{k} 处标签写法归一（冒号移出星号）")
+    out = "".join(
+        (re.sub(CODE.pattern + "|" + MATH_INPUT.pattern + "|" + MATH.pattern,
+                lambda m: m[0] if m["tick"] else flatten(m), part) if prose else part)
+        for prose, part in prose_paragraphs(md_text)
+    )
+    if count:
+        fixes.append(f"{count} 处公式边界或换行已归一")
 
-    lines = out.splitlines()
-    touched = 0
-    for i, ln in enumerate(lines):
-        if ln.startswith("## ") and "$" in ln:
-            lines[i] = ln.replace("$", "")
-            touched += 1
-    if touched:
-        out = "\n".join(lines)
-        fixes.append(f"{touched} 个标题里的 `$` 已去掉（标题按纯文字输出）")
+    def tidy(part):
+        part, k = re.subn(r"\*\*(答案|解析|高中范围|关键结果)\s*[：:]\s*\*\*[ \t]*[：:]?[ \t]*",
+                          lambda m: f"**{m[1]}**：", part)
+        if k:
+            fixes.append(f"{k} 处标签写法归一（冒号移出星号）")
+        lines = []
+        for line in part.splitlines(keepends=True):
+            if line.startswith("## ") and "$" in line:
+                line = line.replace("$", "")
+                fixes.append("标题里的 `$` 已去掉（标题按纯文字输出）")
+            stripped = line.strip()
+            if len(stripped) <= 60 and re.match(r"^[A-DＡ-Ｄ][．.、]\s*\S", stripped):
+                line = "- " + line.lstrip()
+                fixes.append("补了选项列表前缀")
+            lines.append(line)
+        return "".join(lines)
 
-    lines = out.splitlines()
-    fixed = 0
-    for i, ln in enumerate(lines):
-        s = ln.strip()
-        if len(s) <= 60 and re.match(r"^[A-DＡ-Ｄ][．.、]\s*\S", s) and not s.startswith("- "):
-            lines[i] = "- " + s
-            fixed += 1
-    if fixed:
-        out = "\n".join(lines)
-        fixes.append(f"{fixed} 行选项补上 `- ` 前缀")
+    out = "".join(tidy(part) if prose else part for prose, part in prose_paragraphs(out))
 
     return out, fixes
 
@@ -301,7 +372,15 @@ def parse_answers(md_text: str, *, general: bool = False) -> List[dict]:
     `## 第 N 题（题型）` 是常规形态；`## 追问：…` 这类无编号的补充块
     同样单独成块（例如题目旁边手写的第二问），不会被并进上一题。
     """
-    parts = re.split(r"(?=^## )", md_text, flags=re.M)
+    parts = []
+    part = ""
+    for prose, chunk in prose_paragraphs(md_text):
+        sections = re.split(r"(?=^## )", chunk, flags=re.M) if prose else [chunk]
+        part += sections[0]
+        for segment in sections[1:]:
+            parts.append(part)
+            part = segment
+    parts.append(part)
     blocks = []
     for part in parts:
         heading = re.match(r"^## (.+?)\s*\n", part)
@@ -317,6 +396,12 @@ def parse_answers(md_text: str, *, general: bool = False) -> List[dict]:
                  "stem": [], "opts": [], "answer": [], "key": "", "why": [],
                  "quotes": [], "scope": "", "general": general}
         mode = "why" if general else "stem"
+        block["auxiliary"] = not general and not any(
+            re.match(r"^\s*\*\*(?:答案|解析)(?:[：:]\s*)?\*\*", line)
+            for prose, chunk in prose_paragraphs(part[heading.end():]) if prose for line in chunk.splitlines()
+        )
+        if block["auxiliary"]:
+            mode = "why"
         raw_lines = part[heading.end():].splitlines()
         i = 0
         while i < len(raw_lines):
@@ -331,6 +416,16 @@ def parse_answers(md_text: str, *, general: bool = False) -> List[dict]:
                 continue
             # 旧草稿可能残留「易错点」段落，按最新要求一律不输出
             if not general and re.match(r"^(\*\*)?(【)?易错点", line):
+                continue
+            if marker := FENCE.match(line):
+                code = []
+                while i < len(raw_lines):
+                    raw = raw_lines[i]
+                    i += 1
+                    if re.fullmatch(re.escape(marker[0][0]) + "{" + str(len(marker[0])) + ",}", raw.strip()):
+                        break
+                    code.append(raw)
+                block["why"].append({"kind": "code", "text": "\n".join(code)})
                 continue
             if line.startswith("> "):
                 block["quotes"].append(line[2:].strip())
@@ -352,9 +447,15 @@ def parse_answers(md_text: str, *, general: bool = False) -> List[dict]:
             if not general and line.startswith("**解析**"):
                 # `**解析**：正文` 这种写在标签同一行的草稿很常见，
                 # 旧逻辑只切模式、把冒号后的正文整段丢掉，成品里解析凭空缺一段。
-                rest = re.sub(r"^\*\*解析\*\*[：:]\s*", "", line).strip()
+                rest = re.sub(r"^\*\*解析\*\*\s*[：:]?\s*", "", line).strip()
                 if rest:
                     block["why"].append(rest)
+                mode = "why"
+                continue
+            if not general and (supplement := re.fullmatch(r"(?:\*\*补充理解\*\*|###\s+补充理解)\s*(?:[：:]\s*)?(.*)", line)):
+                block["why"].append("### 补充理解")
+                if supplement[1]:
+                    block["why"].append(supplement[1])
                 mode = "why"
                 continue
             if not general and line.startswith("**高中范围**"):
@@ -401,15 +502,50 @@ def parse_answers(md_text: str, *, general: bool = False) -> List[dict]:
                 block["why"].append(line)
             elif mode == "scope":
                 block.setdefault("trailing_notes", []).append(line)
+        if not (general or block["auxiliary"]):
+            # Some drafts put the thought summary immediately before its parent heading.
+            # Move the heading above that summary without moving or rewriting prose.
+            why = block["why"]
+            if "### 补充理解" in why:
+                supplement = why.index("### 补充理解")
+                preceding = next((i for i in range(supplement - 1, -1, -1)
+                                  if isinstance(why[i], str) and why[i].startswith("### ")), None)
+                if preceding is not None and why[preceding] in ("### 本题思路", "### 思路来源"):
+                    why.insert(preceding, why.pop(supplement))
         blocks.append(block)
     return blocks
 
 
-def render_block(b: dict, title: str = "") -> str:
+SUBQUESTION = re.compile(r"^###\s+(?:第\s*[（(]?(?:[2-9]|[1-9]\d+|[二三四五六七八九十]+)[）)]?\s*问|[（(](?:[2-9]|[1-9]\d+)[）)])")
+
+
+EQUATION_LINE = re.compile(r"(?:" + MATH.pattern + r")(?:[\s，,；;、]+(?:" + MATH.pattern + r"))*[\s，,。.;；]*")
+OTHER_SUBJECT = re.compile(r"^(?:化学|语文|英语|生物|地理|历史|政治)(?=\s|[·：:]|$)")
+
+
+def render_block(b: dict, title: str = "", *, reader_index=None) -> str:
     head = f'第 {b["num"]} 题（{b["qtype"]}）' if b.get("num") else inline_md(b["heading"])
     if title:
         head = f'{inline_md(title)} · {head}'
-    out = ['<section class="page">', f'  <h2>{head}</h2>']
+    out = ['<section class="page">']
+    phases = []
+    center_equations = (not (b.get("general") or b.get("auxiliary"))
+                        and not OTHER_SUBJECT.match(b["heading"]) and not OTHER_SUBJECT.match(title))
+
+    def paragraph(text, cls=""):
+        if center_equations and EQUATION_LINE.fullmatch(text):
+            cls = (cls + " equation-step").strip()
+        attr = f' class="{cls}"' if cls else ""
+        return f'<p{attr}>{inline_md(text)}</p>'
+
+    def phase(label):
+        name = f"reader-{reader_index}-{len(phases)}"
+        phases.append((name, label))
+        out.append(f'<div class="answer-phase" style="page:{name}">')
+
+    if reader_index is not None:
+        phase(b["heading"])
+    out.append(f'  <h2>{head}</h2>')
     if b["stem"]:
         paras, cur = [], []
         for seg in b["stem"]:
@@ -425,11 +561,12 @@ def render_block(b: dict, title: str = "") -> str:
             out.append(f'  <p>{inline_md(para)}</p>')
     if b["opts"]:
         out.append('  <ul>' + ''.join(f'<li>{inline_md(o)}</li>' for o in b["opts"]) + '</ul>')
-    if not b.get("general"):
-        ans = [a for a in b["answer"] if a] or [""]
-        out.append(f'  <p class="answer-line"><strong>答案：</strong>{inline_md(ans[0])}</p>')
+    if not (b.get("general") or b.get("auxiliary")):
+        ans = b["answer"]
+        if ans:
+            out.append(f'  <p class="answer-line"><strong>答案：</strong>{inline_md(ans[0])}</p>')
         for extra in ans[1:]:
-            out.append(f'  <p class="answer-line">{inline_md(extra)}</p>')
+            out.append("  " + paragraph(extra, "answer-line"))
         if b["key"]:
             out.append(f'  <p><strong>关键结果：</strong>{inline_md(b["key"])}</p>')
         out.append('  <h3>解析</h3>')
@@ -440,9 +577,17 @@ def render_block(b: dict, title: str = "") -> str:
     # 印出来就是「1. 1. 1. 1.」。遇到段落/表格/无序列表则重新从 1 计。
     ol_next = 0
     for w in b["why"]:
+        if reader_index is not None and isinstance(w, str) and SUBQUESTION.match(w):
+            out.append(f'    <p class="phase-next">下页 · {inline_md(w[4:])}</p>')
+            out.extend(('  </div>', '</div>'))
+            phase(f'{b["heading"]}（续） · {w[4:]}')
+            out.append('  <div class="analysis">')
         if isinstance(w, dict):
             kind = w.get("kind")
-            if kind == "table":
+            if kind == "code":
+                ol_next = 0
+                out.append(f'    <pre><code>{escape(w["text"])}</code></pre>')
+            elif kind == "table":
                 ol_next = 0
                 head, *body = w["rows"]
                 out.append('    <table><thead><tr>' +
@@ -463,25 +608,49 @@ def render_block(b: dict, title: str = "") -> str:
         ol_next = 0
         # 整段只有一张图时用块级容器包住：Chrome 打印对 <img> 自身的
         # break-inside 不买账，只有外层块级盒子设了 avoid，图才会整张顺延。
-        if b.get("general") and w.startswith("### "):
+        if not (b.get("general") or b.get("auxiliary")) and (step := re.fullmatch(
+                r"###\s+步骤\s*([1-9]\d?)\s*[｜|:：]\s*(\S.*)", w)):
+            out.append(f'    <h3 class="solution-step"><span class="solution-step-number">{step[1]}</span>'
+                       f'{inline_md(step[2])}</h3>')
+        elif w == "### 补充理解" and not (b.get("general") or b.get("auxiliary")):
+            out.append('    <h3 class="supplement-heading">补充理解</h3>')
+        elif w in ("### 思路来源", "### 本题思路") and not (b.get("general") or b.get("auxiliary")):
+            out.append(f'    <h3 class="reasoning-origin">{w[4:]}</h3>')
+        elif w.startswith("### ") and (b.get("general") or b.get("auxiliary") or w[4:].strip().rstrip(":：") != "解析"):
             out.append(f'    <h3>{inline_md(w[4:])}</h3>')
+        elif w.startswith("### ") and not (b.get("general") or b.get("auxiliary")):
+            continue
         elif re.fullmatch(r"\s*!\[[^\]]*\]\([^)]+\)\s*", w):
             out.append(f'    <div class="figure">{inline_md(w)}</div>')
+        elif not (b.get("general") or b.get("auxiliary")) and (step := re.match(
+                r"^([①②③④⑤⑥⑦⑧⑨⑩])\s*(.*)$", w)):
+            out.append(f'    <h3 class="solution-step"><span class="solution-step-number">{step[1]}</span>'
+                       f'{inline_md(step[2])}</h3>')
         else:
-            out.append(f'    <p>{inline_md(w)}</p>')
+            out.append("    " + paragraph(w))
     out.append('  </div>')
     for q in b.get("quotes", []):
         out.append(f'  <blockquote>{inline_md(q)}</blockquote>')
     if b["scope"]:
-        out.append(f'  <blockquote>高中范围：{inline_md(b["scope"])}</blockquote>')
+        out.append(f'  <blockquote class="scope">高中范围：{inline_md(b["scope"])}</blockquote>')
     for note in b.get("trailing_notes", ()):
         out.append(f"  <p>{inline_md(note)}</p>")
+    if phases:
+        out.append('</div>')
+        rules = []
+        for name, label in phases:
+            # CSS string escaping also prevents labels from ending the style element.
+            label = json.dumps(label.replace("<", "‹")[:55], ensure_ascii=False)
+            rules.append(f'@page {name} {{ @bottom-left {{ content: {label}; font: 9pt "Microsoft YaHei"; }} '
+                         '@bottom-right { content: "第 " counter(page) " 页"; font: 9pt "Microsoft YaHei"; } }')
+        out.insert(1, '<style>' + '\n'.join(rules) + '</style>')
     out.append('</section>')
     return '\n'.join(out) + '\n'
 
 
-def render_body(blocks: Iterable[dict], title: str = "") -> str:
-    body = PAGE_MARK.join(render_block(b, title) for b in blocks)
+def render_body(blocks: Iterable[dict], title: str = "", *, reader=False) -> str:
+    body = PAGE_MARK.join(render_block(b, title, reader_index=i if reader else None)
+                          for i, b in enumerate(blocks))
     return '<div class="doc">\n' + body + '\n</div>'
 
 
@@ -528,11 +697,28 @@ def lint_md(md_text: str, *, general: bool = False) -> tuple:
         if re.match(r"^[A-DＡ-Ｄ][．.、]", s):
             warn.append(f"第 {i} 行像选项但没写 `- ` 前缀（`- A．…`），会被并进题干")
 
-    # 单个 $ 落单：多半是公式没闭合，KaTeX 会渲染失败或吞掉后半段
-    for i, ln in enumerate(lines, 1):
-        bare = re.sub(r"\$\$[\s\S]+?\$\$", "", ln)
-        if bare.count("$") % 2:
-            warn.append(f"第 {i} 行 `$` 个数是奇数，可能有公式没闭合")
+    table = 0
+    offset = 0
+    for prose, paragraph in prose_paragraphs(md_text):
+        raw = paragraph.splitlines()
+        if prose:
+            width = 0
+            for i, line in enumerate(raw):
+                label = offset + i + 1
+                line = line.strip()
+                if line.startswith("|") and i + 1 < len(raw) and is_table_sep(raw[i + 1].strip()):
+                    table += 1
+                    width = len(split_row(line))
+                elif width and line.startswith("|"):
+                    columns = len(split_row(line))
+                    if columns != width:
+                        fatal.append(f"第 {table} 张表第 {label} 行有 {columns} 列，表头有 {width} 列")
+                else:
+                    width = 0
+                plain = PROTECTED.sub("", line)
+                if re.search(r"(?<!\\)\$[^\n]*\\[A-Za-z]|\\(?:dfrac|frac|sqrt|begin|end)\b", plain):
+                    fatal.append(f"第 {label} 行存在未闭合或未标记的数学公式")
+        offset += paragraph.count("\n")
 
     if not general and not any(re.match(r"^\s*\*\*答案", ln) for ln in lines):
         fatal.append("整篇没有 `**答案**` 行")
@@ -575,5 +761,5 @@ def build_html(md_text: str, title: str, layout: Layout,
     # 这里照顾直接调 build_html 的入口（幂等，不会二次改坏）。
     md_text, _ = normalize_md(md_text)
     blocks = parse_answers(md_text)
-    body = prerendered_body if prerendered_body is not None else render_body(blocks, title)
+    body = prerendered_body if prerendered_body is not None else render_body(blocks, title, reader=layout.reader)
     return doc_head(title, layout, extra_css) + body + DOC_TAIL

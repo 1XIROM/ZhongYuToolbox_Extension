@@ -56,6 +56,12 @@
                 tr.append(td);
             }
             const actions = document.createElement('td');
+            const detail = document.createElement('button');
+            detail.type = 'button';
+            detail.className = 'btn btn-sm btn-outline-primary text-nowrap me-1';
+            detail.textContent = '详情';
+            detail.addEventListener('click', () => showDetail(row));
+            actions.append(detail);
             if (!row.manuallyFailed && !['已回传', '处理中'].includes(row.status)) {
                 const button = document.createElement('button');
                 button.type = 'button';
@@ -66,6 +72,31 @@
             }
             tr.append(actions);
             body.append(tr);
+        }
+    }
+
+    async function showDetail(row) {
+        const query = new URLSearchParams({ route: row.route, id: row.id });
+        const url = (action, extra = {}) => `/api/task-center/${action}?${new URLSearchParams([...query, ...Object.entries(extra)])}`;
+        const pane = window.pagePreview.open(row.title, `${row.routeName} · ${row.status} · ${row.id}`);
+        pane.button('复制任务号', () => pane.copy(row.id));
+        pane.message([row.stage, row.error, row.retryAt && `下次重试：${new Date(row.retryAt).toLocaleString()}`].filter(Boolean).join(' · '));
+        try {
+            const response = await fetch(url('detail'), { cache: 'no-store', signal: pane.signal });
+            const data = await response.json();
+            if (!response.ok) throw new Error(data.error || `HTTP ${response.status}`);
+            if (data.pdf) pane.link('本机 PDF', url('pdf'));
+            if (data.html) pane.link('HTML 源码', url('html'));
+            if (data.previewError) {
+                const message = data.previewError.message;
+                pane.show([], null, `页图暂不可用：${message}`);
+                return;
+            }
+            pane.show(data.pages, (page, format) => url('page', { page, format, version: data.version }), data.pdf
+                ? (data.cached ? '已留存的编码页图，与回传使用的字节一致' : '从本机 PDF 重建；不保证与历史上传字节相同')
+                : data.html ? '已有 HTML，尚未生成 PDF 或页图' : '此任务没有本机 PDF 或 HTML');
+        } catch (error) {
+            if (!pane.signal.aborted) pane.show([], null, `读取预览失败：${error.message}`);
         }
     }
 

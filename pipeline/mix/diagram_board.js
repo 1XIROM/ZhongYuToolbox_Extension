@@ -70,8 +70,27 @@
         board.create('curve', lists(item.points), { ...style, fillColor: 'none' }); break;
       case 'fill':
         board.create('curve', lists([...item.points, item.points[0]]), { ...style, strokeWidth: 0, fillOpacity: 0.23 }); break;
-      case 'segment': case 'line':
+      case 'segment': case 'line': {
+        if (hasLabels) {
+          let [start, end] = item.points;
+          if (item.type === 'line') {
+            const [left, top, right, bottom] = board.getBoundingBox();
+            const dx = end[0] - start[0], dy = end[1] - start[1];
+            const clip = (origin, delta, low, high) => {
+              if (!delta) return origin >= low && origin <= high ? [-Infinity, Infinity] : [Infinity, -Infinity];
+              const endpoints = [(low - origin) / delta, (high - origin) / delta];
+              return [Math.min(...endpoints), Math.max(...endpoints)];
+            };
+            const [x0, x1] = clip(start[0], dx, left, right);
+            const [y0, y1] = clip(start[1], dy, bottom, top);
+            const t0 = Math.max(x0, y0), t1 = Math.min(x1, y1);
+            if (t0 <= t1) trackCurve([t0, t1].map(t => [start[0] + dx * t, start[1] + dy * t]));
+          } else {
+            trackCurve([start, end]);
+          }
+        }
         board.create(item.type, item.points.map(hidden), style); break;
+      }
       case 'asymptote': {
         const vertical = item.axis === 'x';
         const at = item.at;
@@ -112,10 +131,11 @@
   for (const {xy, content} of annotations) {
     const [x, y] = screen(xy);
     if (!content || x < 0 || y < 0 || x > bounds[0] || y > bounds[1]) continue;
-    const text = board.create('text', [xy[0], xy[1], content], { ...txt, fontSize: 16 });
+    const fontSize = spec.size === 'normal' ? 20 : 18;
+    const text = board.create('text', [xy[0], xy[1], content], { ...txt, fontSize });
     const node = text.rendNode;
     const initial = node.getBBox();
-    if (initial.width > bounds[0] - 8) text.setAttribute({fontSize: 16 * (bounds[0] - 8) / initial.width});
+    if (initial.width > bounds[0] - 8) text.setAttribute({fontSize: fontSize * (bounds[0] - 8) / initial.width});
     const measured = node.getBBox();
     let best;
     for (const gap of [9, 20, 36, 56, 80]) {

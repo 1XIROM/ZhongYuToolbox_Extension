@@ -44,17 +44,25 @@ def overview(draft):
     return "题目解析"
 
 
-def result_title(title, draft):
-    title = title.strip()
+def without_ellipsis(text):
+    return re.sub(r"(?:…+|\.{3,})[ \t]*$", "", text.rstrip()).rstrip()
+
+
+def result_title(title, draft, *, distinguish=False):
+    title = without_ellipsis(title)
     summary = overview(draft)
     match = NUMBER.match(title) if number(title) else None
     if match:
         repeated = NUMBER.match(summary)
         if repeated and repeated[1] == match[1]:
             summary = summary[repeated.end():].strip() or "题目解析"
-    if len(summary) > 24:
-        summary = summary[:23].rstrip() + "…"
-    return (match[1] if match else title) + " " + summary
+    if distinguish and match:
+        # Keep the method or distinguishing keyword at the front of the short list title.
+        summary = re.sub(r"^(?:答[·：: ]+|(?:题目|习题)(?:解析)?[：: ·]+)", "", summary).strip() or "题目解析"
+        summary = without_ellipsis(without_ellipsis(summary)[:14]) or "题目解析"
+        return f"{match[1]} 答·{summary}"
+    summary = without_ellipsis(without_ellipsis(summary)[:24]) or "题目解析"
+    return f"{match[1] if match else title} {summary}".strip()
 
 
 def context(ledger, source, parent, title):

@@ -174,6 +174,21 @@ _MEASURE_JS = r"""
     s.style.marginTop = '0px';
     s.style.paddingTop = '0px';
     s.style.borderTopWidth = '0px';
+    const capacity = parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--reader-page-height'));
+    const phases = [...s.querySelectorAll(':scope > .answer-phase')];
+    if (capacity && phases.length > 1) {
+      const hints = [...s.querySelectorAll('.phase-next')];
+      for (const hint of hints) hint.hidden = true;
+      const fits = s.getBoundingClientRect().height <= capacity - 20;
+      for (let j = 1; j < phases.length; j++) {
+        const prior = phases[j - 1];
+        const overflows = prior.getBoundingClientRect().height > capacity - 32;
+        // Let the following subquestion use the remaining space on a continuation page.
+        // Keep the subquestion heading with its first paragraph in both cases.
+        if (fits || overflows) phases[j].style.page = prior.style.page;
+        else hints[j - 1].hidden = false;
+      }
+    }
     hs.push(Math.round(s.getBoundingClientRect().height));
     // 只要碰过 CSSOM，Chrome 序列化时就会留下 style=""，成品里会多一个空属性，
     // 还会让「<section class="page">」的精确匹配失效。这里一律清掉原值。
@@ -181,13 +196,33 @@ _MEASURE_JS = r"""
     if (s.getAttribute('style') === '') s.removeAttribute('style');
   }
   document.body.setAttribute('data-block-heights', hs.join(','));
+  const bounds = document.querySelector('.doc');
+  if (bounds) {
+    const issues = [];
+    document.querySelectorAll('section.page').forEach((block, i) => {
+      const paper = block.closest('.doc') || bounds;
+      const rect = paper.getBoundingClientRect(), css = getComputedStyle(paper);
+      const left = rect.left + parseFloat(css.paddingLeft), right = rect.right - parseFloat(css.paddingRight);
+      for (const item of block.querySelectorAll('table, td, th, .katex, img')) {
+        if (item.closest('.katex-html') || !item.getClientRects().length) continue;
+        const cell = item.closest('td, th');
+        const box = item.getBoundingClientRect(), edge = cell?.getBoundingClientRect();
+        if (box.left < (edge?.left ?? left) - 2 || box.right > (edge?.right ?? right) + 2 ||
+            (item.matches('td, th') && item.scrollWidth > item.clientWidth + 2)) {
+          issues.push(`${i + 1}:${item.matches('.katex') ? 'formula' : item.localName}`);
+          break;
+        }
+      }
+    });
+    document.body.dataset.printOverflow = issues.join(',');
+  }
 })();
 """
 
 
 _MATH_JS = r"""
 (function () {
-  var RE = /\$\$([\s\S]+?)\$\$|\$([^$\n]+?)\$/g;
+  var RE = /(?<!\\)\$\$([\s\S]+?)\$\$|(?<![\\$])\$(?![\s$])([^$`\n]+?)(?<![\\\s])\$(?![\d$])/g;
   var walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT, null, false);
   var nodes = [], n;
   while ((n = walker.nextNode())) nodes.push(n);
@@ -195,7 +230,7 @@ _MATH_JS = r"""
   nodes.forEach(function (node) {
     var t = node.nodeValue;
     if (!t || t.indexOf('$') < 0) return;
-    if (node.parentNode && node.parentNode.closest && node.parentNode.closest('.katex')) return;
+    if (node.parentNode && node.parentNode.closest && node.parentNode.closest('.katex, code, pre, style, script')) return;
     RE.lastIndex = 0;
     if (!RE.test(t)) return;
     RE.lastIndex = 0;
@@ -309,14 +344,14 @@ def prerender(body_html: str, page_css: str = "", *, chrome: Optional[str] = Non
                     capture_output=True, text=True, encoding="utf-8", errors="replace",
                     creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0), timeout=timeout)
                 if result.returncode or not output.is_file():
-                    raise RuntimeError(result.stderr.strip()[-600:] or "????????? DOM")
+                    raise RuntimeError(result.stderr.strip()[-600:] or "浏览器未返回预渲染 DOM")
                 dom = output.read_text(encoding="utf-8")
             m = re.search(r"<body[^>]*>([\s\S]*)</body>", dom, re.I)
             expected = (["data-math-count="] if with_math else [])
             if measure and 'class="page"' in body_html:
                 expected.append("data-block-heights=")
             if not m or any(marker not in dom[:m.start(1)] for marker in expected):
-                raise RuntimeError("??? DOM ??????????????")
+                raise RuntimeError("预渲染 DOM 缺少数学或测量结果")
         else:
             # A startup failure can leave stdout and stderr empty. Retry with a
             # fresh profile, isolated from any lingering browser process.
@@ -353,7 +388,8 @@ def prerender(body_html: str, page_css: str = "", *, chrome: Optional[str] = Non
     body = re.sub(r'\sdata-(?:math-(?:count|failed)|block-heights)="[^"]*"', "", body)
     stats = {"math": body.count('class="katex"'),
              "failed": body.count("katex-error"),
-             "heights": heights}
+             "heights": heights,
+             "overflow": re.findall(r'data-print-overflow="([0-9a-z:,]*)"', dom)}
     # 并发渲多份时这个属性会被别的线程覆盖，调用方必须用返回值里的 stats。
     prerender.last_stats = stats
     return body, stats

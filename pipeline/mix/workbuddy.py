@@ -30,7 +30,7 @@ def desktop_adapter(root):
 
 INSTALLATIONS = (("WorkBuddyAI", "WorkBuddy AI"), ("WorkBuddy", "WorkBuddy"))
 APP_TITLES = {title.casefold() for _, title in INSTALLATIONS} | {stem.casefold() for stem, _ in INSTALLATIONS}
-NON_CONVERSATION_TITLES = APP_TITLES | {"????", "new task"}
+NON_CONVERSATION_TITLES = APP_TITLES | {"新建任务", "新任务", "new task", "new conversation"}
 
 
 def valid_executable(candidate):
@@ -156,11 +156,11 @@ def conversation_matches(adapter, hwnd, title, proof=None):
     image, _ = adapter.grab_window(hwnd)
     if image is None:
         return False
-    # WorkBuddy AI draws its active conversation title in the header to the right
+    # WorkBuddy draws its active conversation title in the header to the right
     # of the sidebar. Restrict OCR to that header, above the conversation body.
     scale = (adapter.u.GetDpiForWindow(hwnd) or 96) / 96
     left, top, bottom = (round(value * scale) for value in (285, 40, 88))
-    right = min(image.width, left + round(700 * scale))
+    right = min(image.width, left + round(400 * scale))
     if right <= left or image.height < bottom:
         return False
     header = image.crop((left, top, right, bottom))
@@ -236,19 +236,18 @@ def bind(root, path, save):
         if not identity:
             raise CloudError("无法核实 WorkBuddy 窗口所属进程")
         binding.update(generic_hwnd=window[0], generic_process=identity)
-        if exe.name.casefold() == "workbuddyai.exe":
-            previous = ""
-            if path.is_file():
-                try:
-                    previous = json.loads(path.read_text(encoding="utf-8-sig")).get("conversation_title", "")
-                except (OSError, ValueError, AttributeError):
-                    pass
-            label = input(f"??????????? [{previous}]?").strip() or previous
-            if not label or normalized_title(label).casefold() in NON_CONVERSATION_TITLES or len(label) > 150:
-                raise CloudError("??????????????")
-            if not conversation_matches(adapter, window[0], label):
-                raise CloudError("???????????????????????? Windows OCR ???????")
-            binding["conversation_title"] = label
+        previous = ""
+        if path.is_file():
+            try:
+                previous = json.loads(path.read_text(encoding="utf-8-sig")).get("conversation_title", "")
+            except (OSError, ValueError, AttributeError):
+                pass
+        label = input(f"置顶专用会话的完整名称 [{previous}]：").strip() or previous
+        if not label or normalized_title(label).casefold() in NON_CONVERSATION_TITLES or len(label) > 150:
+            raise CloudError("请输入置顶专用会话的名称")
+        if not conversation_matches(adapter, window[0], label):
+            raise CloudError("无法核对会话名称。请将专用会话窗口还原并切到前台，确认名称和 Windows OCR 语言包。")
+        binding["conversation_title"] = label
     save(path, binding)
     print("已绑定 WorkBuddy 会话")
 
@@ -319,11 +318,7 @@ def dispatcher(root, state, account, load, save, *, retry=False, selected=None, 
                 next_notice = 0
                 path.unlink(missing_ok=True)
         ready = [path for path in ready if path.exists() and not manually_failed(root, "workbuddy", path.stem)]
-        if eligible is not None:
-            current = eligible()
-            ready = [path for path in ready if path.stem in current]
-        if not ready:
-            return
+        # Existing receipts expire locally even if the cloud listing no longer contains the note.
         for path in ready:
             receipt = entries.get(path.stem)
             if not receipt or receipt.get("status") == "expired":
@@ -339,6 +334,11 @@ def dispatcher(root, state, account, load, save, *, retry=False, selected=None, 
                 receipt["status"] = "expired"
                 save(delivery_file, entries)
                 next_notice = 0
+        if eligible is not None:
+            current = eligible()
+            ready = [path for path in ready if path.stem in current]
+        if not ready:
+            return
         active = next((path for path in ready if path.stem in entries
                        and entries[path.stem].get("status") != "expired"), None)
         if active and not retry:
@@ -374,9 +374,12 @@ def dispatcher(root, state, account, load, save, *, retry=False, selected=None, 
                     return find_bound(adapter, binding, proof)
 
                 if not bound():
-                    event.update(waiting="bound_window_unavailable")
                     next_notice = time.monotonic() + 30
-                    raise CloudError("已绑定的 WorkBuddy 窗口不可用。请打开置顶会话并重新绑定。")
+                    if binding["title"].casefold() in APP_TITLES and not binding.get("conversation_title"):
+                        event.update(waiting="conversation_name_required")
+                        raise CloudError("旧绑定已失效。请打开置顶会话，用菜单 9 录入会话名称。")
+                    event.update(waiting="bound_window_unavailable")
+                    raise CloudError("请打开 WorkBuddy 中已绑定的专用会话，并将窗口还原。")
 
                 previous_receipt = entries.get(path.stem)
 
@@ -403,7 +406,8 @@ def dispatcher(root, state, account, load, save, *, retry=False, selected=None, 
                 save(delivery_file, entries)
                 if previous_receipt and previous_receipt.get("status") == "expired" and on_resumed:
                     on_resumed(path.stem)
-                task_log.write("workbuddy_receipt", event="start")
+                task_log.write("workbuddy_receipt", event="start",
+                               deadline_at=entries[path.stem]["submitted_at"] + timeout)
                 next_notice = time.monotonic() + 180
 
     return scan

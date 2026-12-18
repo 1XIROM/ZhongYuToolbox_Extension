@@ -107,7 +107,7 @@ def render_pdf(chrome, html, pdf, profile, *, environment=None):
         print_pdf(offline_html, pending)
         try:
             pages, content, images, short_final = pdf_contents(pending)
-            if short_final:
+            if short_final and 'class="answer-phase"' not in text:
                 compact = pending.with_name("compact.pdf")
                 # Insert after the original stylesheet so print rules also cover inline formatting.
                 end_head = re.search(r"</head\s*>", offline_html, re.I).start()
@@ -167,22 +167,29 @@ def verify(client, fid, expected=None, *, read_bytes=False):
 
 
 def pdf_pages(pdf):
-    try:
-        import pymupdf
-        from PIL import Image
-    except ImportError:
-        raise CloudError("Install PDF/image dependencies from requirements.txt") from None
-    with pymupdf.open(str(pdf)) as doc:
-        if not 1 <= len(doc) <= 200:
-            raise CloudError("Expected between 1 and 200 PDF pages")
+    import page_images
+
+    with page_images.pymupdf.open(str(pdf)) as doc:
+        page_images.check_page_count(doc)
         for page in doc:
-            scale = 2200 / max(page.rect.width, page.rect.height)
-            pixels = page.get_pixmap(matrix=pymupdf.Matrix(scale, scale), alpha=False)
-            yield Image.frombytes("RGB", (pixels.width, pixels.height), pixels.samples)
+            yield page_images.page_image(page)
 
 
 def upload(client, pdf, fid, title, parent, created, checkpoint, template_dir=TEMPLATE):
-    upload_pages(client, pdf_pages(pdf), fid, title, parent, created, checkpoint, template_dir)
+    import page_images
+
+    persistent = pdf.parent.name in {"codex", "deepseek", "workbuddy"} and pdf.parent.parent.name == "output"
+    with tempfile.TemporaryDirectory(prefix="validated-pages-", ignore_cleanup_errors=True) as folder:
+        with task_log.step("page_validation") as event:
+            if persistent:
+                directory, manifest = page_images.prepare(pdf, remaining=task_deadline.remaining)
+            else:
+                directory = Path(folder)
+                manifest = page_images.stage(pdf, directory, page_images.fingerprint(pdf), remaining=task_deadline.remaining)
+            event.update(pages=len(manifest["pages"]), bytes=manifest["bytes"],
+                         warnings=[{"page": i, "reasons": row["warnings"]}
+                                   for i, row in enumerate(manifest["pages"], 1) if row["warnings"]])
+        _upload_encoded(client, page_images.next_pages(directory, manifest), fid, title, parent, created, checkpoint, template_dir)
 
 
 def image_pages(path):
@@ -199,8 +206,16 @@ def upload_image(client, path, fid, title, parent, created, checkpoint):
 
 
 def upload_pages(client, pages, fid, title, parent, created, checkpoint, template_dir=TEMPLATE):
-    from io import BytesIO
+    import page_images
 
+    def encoded():
+        for image in pages:
+            yield page_images.encode(image, "png"), page_images.encode(image, "webp"), image.width, image.height
+
+    _upload_encoded(client, encoded(), fid, title, parent, created, checkpoint, template_dir)
+
+
+def _upload_encoded(client, pages, fid, title, parent, created, checkpoint, template_dir):
     templates = load_templates(template_dir)
     # Keep page IDs stable, while writing to the storage date allowed by the current token.
     stamp = dt.datetime.now(CN)
@@ -210,14 +225,11 @@ def upload_pages(client, pages, fid, title, parent, created, checkpoint, templat
     with task_log.step("oss_credentials"):
         store = client.storage(fid)
     resources = []
-    for index, image in enumerate(pages):
-        png, webp = BytesIO(), BytesIO()
-        image.save(png, "PNG")
-        image.save(webp, "WEBP", quality=90)
+    for index, (png, webp, width, height) in enumerate(pages):
         page_id = str(created * 1000 + index)
         page_path = ("/storage/emulated/0/Android/data/com.friday.cloudsnote/userNote/"
                      f"{client.uid}/note/{fid}/{page_id}")
-        entries = page_entries(templates, png.getvalue(), webp.getvalue(), image.width, image.height)
+        entries = page_entries(templates, png, webp, width, height)
         for rel, oss_rel, kind, blob, mime in entries:
             key = f"{folder}/{page_id}/{oss_rel}"
             with task_log.step("oss_put", page=index, resource_type=kind, bytes=len(blob)):

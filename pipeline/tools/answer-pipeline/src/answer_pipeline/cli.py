@@ -14,7 +14,7 @@ from pathlib import Path
 from . import queue as q
 from .check import check_html, publish
 from .latex import ChromeNotFound, KatexAssets, find_chrome, prerender
-from .paths import Config, find_root
+from .paths import Config, Layout, find_root
 from .render import (build_html, css_for, lint_md, normalize_md, parse_answers,
                      read_title, render_body, usable_height_px)
 
@@ -326,16 +326,23 @@ def _render_one(cfg: Config, src: Path, title_override: str, args):
         say("[render] 未解析到任何题块，请检查 Markdown 的 `## 标题` 格式。")
         return 2, log
 
-    body = render_body(blocks, title)
+    layout = Layout.split_view() if getattr(args, "layout", None) == "split-view" else cfg.layout
+    body = render_body(blocks, title, reader=layout.reader)
     extra_css, note, heights = "", "", []
     if not args.no_latex or not args.no_measure:
         assets = KatexAssets(cache_dir=cfg.latex_cache, katex_dir=cfg.katex_dir)
         try:
-            body, st = prerender(body, css_for(cfg.layout), chrome=cfg.chrome_path,
+            body, st = prerender(body, css_for(layout), chrome=cfg.chrome_path,
                                  assets=assets, work_dir=cfg.latex_cache,
                                  with_math=not args.no_latex,
                                  measure=not args.no_measure)
             heights = list(st.get("heights") or [])
+            if args.check and any(st.get("overflow", ())):
+                elements = {"formula": "公式", "table": "表格", "th": "表头", "td": "单元格", "img": "图片"}
+                for issue in filter(None, ",".join(st["overflow"]).split(",")):
+                    block, kind = issue.split(":", 1)
+                    say(f"[lint] 阻断：第 {block} 个题块的{elements.get(kind, kind)}超出版心，请拆行或重排")
+                return 2, log
             if not args.no_latex:
                 extra_css = assets.css()
                 note = f"，LaTeX 公式 {st['math']} 个（失败 {st['failed']} 个）"
@@ -359,18 +366,18 @@ def _render_one(cfg: Config, src: Path, title_override: str, args):
     target.mkdir(parents=True, exist_ok=True)
     # 成品名＝「编号 概述」，不再带 _答案/_答案横版（用户 2026-11-29 明确）。
     dest = target / f"{stem}.html"
-    html = build_html(text, title, cfg.layout, prerendered_body=body, extra_css=extra_css)
+    html = build_html(text, title, layout, prerendered_body=body, extra_css=extra_css)
     dest.write_text(html, encoding="utf-8")
 
     if args.direct:
         say(f"[render] {len(blocks)} 道题 -> {dest}{note}（--direct，跳过缓存与校验）")
     else:
         say(f"[render] {len(blocks)} 道题 -> {dest}{note}")
-    _report_layout(say, heights, usable_height_px(cfg.layout), blocks)
+    _report_layout(say, heights, usable_height_px(layout), blocks)
 
     if args.check:
         ok, problems, stats = check_html(dest, str(src), general=general)
-        limit = usable_height_px(cfg.layout)
+        limit = usable_height_px(layout)
         # 允许题内跨页，所以只有撑过两页才算排版硬伤。
         # 跨页不限：块高不再作为不通过的理由，只在上面按页数提示。
         # 仍然保留「每页至多一题」的语义（.page 元素强制另起一页）。
@@ -685,6 +692,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     r = sub.add_parser("render", parents=[common],
                        help="Markdown 答案转横版 HTML（默认写入缓存，可一次给多份并发渲染）")
+    r.add_argument("--layout", choices=("classic", "split-view"), help="选择经典版或分栏大字试排版")
     r.add_argument("--general", action="store_true", help="使用通用内容版式")
     r.add_argument("markdown", nargs="+", help="一份或多份答案草稿")
     r.add_argument("--name", default=None, help="输出文件名前缀（仅单份时可用，默认取答案文件名）")

@@ -22,9 +22,13 @@ COLORS = dict(blue='#185899', red='#a92e40', green='#267452', purple='#704293',
               gray='#566579', black='#202d40', orange='#9c4d0c')
 FIELDS = {
     'point': ('xy',), 'midpoint': ('points',), 'intersection': ('lines',),
-    'foot': ('point', 'line'), 'segment': ('points',), 'line': ('points',),
+    'ellipse': ('center', 'a', 'b', 'major_axis'),
+    'ellipse_point': ('ellipse', 'at', 'degrees'),
+    'ellipse_intersection': ('ellipse', 'line', 'branch'),
+    'foot': ('point', 'line'), 'segment': ('points',), 'line': ('points', 'visible'),
     'perpendicular': ('point', 'line'), 'circle': ('center', 'through'),
     'circumcircle': ('points',), 'polygon': ('points',), 'angle': ('points',),
+    'arc': ('center', 'radius', 'start', 'sweep'),
     'function': ('expr', 'domain', 'ends', 'holes'), 'asymptote': ('axis', 'at'), 'tangent': ('function', 'at'),
     'area': ('function', 'domain'), 'label': ('xy', 'text'),
 }
@@ -63,11 +67,47 @@ def intersect(a, b, c, d):
     return [number(a[0] + t * u[0]), number(a[1] + t * u[1])]
 
 
+
+def ellipse_xy(ellipse, along, across):
+    center, _, _, axis = ellipse
+    offsets = (along, across) if axis == 'x' else (across, along)
+    return [number(value + offset) for value, offset in zip(center, offsets)]
+
+
+def ellipse_intersection(ellipse, line, branch):
+    center, a, b, axis = ellipse
+    start, end = line
+    # Map the ellipse to the unit circle. The signed direction preserves the
+    # defining order of the line points, even for a vertical major axis.
+    radii = (a, b) if axis == 'x' else (b, a)
+    origin = [(point - middle) / radius for point, middle, radius in zip(start, center, radii)]
+    # Use the original direction directly to avoid cancellation in a translated frame.
+    direction = vector([0, 0], [(q - p) / r for p, q, r in zip(start, end, radii)])
+    signed_distance = cross(direction, origin)
+    if abs(signed_distance) > 1 + 1e-12:
+        raise ValueError('Line does not intersect the ellipse')
+    half_chord = math.sqrt(max(0., 1 - signed_distance**2))
+    if branch == 'last':
+        offset = half_chord
+    elif branch == 'first':
+        offset = -half_chord
+    else:
+        raise ValueError('branch must be first or last in the line point order')
+    normal = [-direction[1], direction[0]]
+    return [number(middle + radius * (signed_distance * normal_component + offset * direction_component))
+            for middle, radius, normal_component, direction_component in zip(center, radii, normal, direction)]
+
+def arc_points(center, radius, start, sweep, segments):
+    return [[number(center[0] + radius * math.cos(start + sweep * i / segments)),
+             number(center[1] + radius * math.sin(start + sweep * i / segments))]
+            for i in range(segments + 1)]
+
+
 def sample(fn, lo, hi, yrange):
     paths, current = [], []
     span = yrange[1] - yrange[0]
     for i in range(801):
-        x = lo + (hi - lo) * i / 800
+        x = hi if i == 800 else lo + (hi - lo) * i / 800
         y = fn(x)
         if y is None or abs(y - yrange[0]) > 8 * span or (current and abs(y - current[-1][1]) > 2 * span):
             if len(current) >= 2:
@@ -193,7 +233,7 @@ def compile_spec(value):
             color, dashed = item.get('color', 'blue'), item.get('dashed', False)
             if not isinstance(color, str) or color not in COLORS or type(dashed) is not bool:
                 raise ValueError('Use an allowed color and a boolean dashed value')
-            label = text(item.get('label', name if kind in ('point', 'midpoint', 'intersection', 'foot') else ''))
+            label = text(item.get('label', name if kind in ('point', 'midpoint', 'intersection', 'foot', 'ellipse_point', 'ellipse_intersection') else ''))
 
             def add(type_, **data):
                 primitives.append(dict(type=type_, color=COLORS[color], dashed=dashed, **data))
@@ -208,7 +248,7 @@ def compile_spec(value):
                 if label:
                     add('label', xy=where, label=label)
 
-            if kind in ('point', 'midpoint', 'intersection', 'foot'):
+            if kind in ('point', 'midpoint', 'intersection', 'foot', 'ellipse_point', 'ellipse_intersection'):
                 if kind == 'point':
                     p = xy(item.get('xy'))
                 elif kind == 'midpoint':
@@ -217,6 +257,24 @@ def compile_spec(value):
                 elif kind == 'intersection':
                     (a, b), (c, d) = points('lines', 2, expected='line')
                     p = intersect(a, b, c, d)
+                elif kind == 'ellipse_point':
+                    ellipse = ref(item.get('ellipse'), 'ellipse')
+                    _, a, b, _ = ellipse
+                    c = math.sqrt((a - b) * (a + b))
+                    locations = {'focus-': (-c, 0), 'focus+': (c, 0), 'major-': (-a, 0),
+                                 'major+': (a, 0), 'minor-': (0, -b), 'minor+': (0, b)}
+                    location = item.get('at')
+                    if 'degrees' in item and 'at' not in item:
+                        t = math.radians(number(item['degrees']) % 360)
+                        p = ellipse_xy(ellipse, a * math.cos(t), b * math.sin(t))
+                    elif 'degrees' not in item and isinstance(location, str) and location in locations:
+                        p = ellipse_xy(ellipse, *locations[location])
+                    else:
+                        raise ValueError('Use one named ellipse point (at) or a numeric degrees parameter')
+                elif kind == 'ellipse_intersection':
+                    ellipse = ref(item.get('ellipse'), 'ellipse')
+                    line = ref(item.get('line'), 'line')
+                    p = ellipse_intersection(ellipse, line, item.get('branch'))
                 else:
                     a, b = ref(item.get('line'), 'line')
                     p = ref(item.get('point'), 'point')
@@ -236,9 +294,28 @@ def compile_spec(value):
                     a, b = points('points', 2)
                     vector(a, b)
                 registry[name] = ('line', (a, b))
-                add('segment' if kind == 'segment' else 'line', points=[a, b])
-                if kind != 'perpendicular':
-                    mark([(a[i] + b[i]) / 2 for i in range(2)])
+                visible = item.get('visible', True)
+                if type(visible) is not bool:
+                    raise ValueError('visible must be a boolean')
+                if visible:
+                    add('segment' if kind == 'segment' else 'line', points=[a, b])
+                    if kind != 'perpendicular':
+                        mark([(a[i] + b[i]) / 2 for i in range(2)])
+            elif kind == 'ellipse':
+                a, b = number(item.get('a')), number(item.get('b'))
+                axis = item.get('major_axis', 'x')
+                if not 0 < b <= a or a / b > 1e8:
+                    raise ValueError('Ellipse requires 0 < b <= a and a supported axis ratio')
+                if axis not in ('x', 'y'):
+                    raise ValueError('major_axis must be x or y')
+                center_value = item.get('center', [0, 0])
+                center = ref(center_value, 'point') if isinstance(center_value, str) else xy(center_value)
+                ellipse = center, a, b, axis
+                registry[name] = ('ellipse', ellipse)
+                vertices = [ellipse_xy(ellipse, a * math.cos(math.tau * i / 360),
+                                       b * math.sin(math.tau * i / 360)) for i in range(360)]
+                add('curve', points=[*vertices, vertices[0]])
+                mark(ellipse_xy(ellipse, 0, b))
             elif kind in ('circle', 'circumcircle'):
                 if kind == 'circle':
                     c, a = ref(item.get('center'), 'point'), ref(item.get('through'), 'point')
@@ -253,6 +330,18 @@ def compile_spec(value):
                     raise ValueError('Circle requires a positive radius')
                 add('circle', center=c, radius=r)
                 mark([c[0], c[1] + r])
+            elif kind == 'arc':
+                center_value = item.get('center')
+                center = ref(center_value, 'point') if isinstance(center_value, str) else xy(center_value)
+                radius = number(item.get('radius'))
+                start, sweep = number(item.get('start')), number(item.get('sweep'))
+                if radius <= 0 or not 0 < abs(sweep) <= 360:
+                    raise ValueError('Arc requires a positive radius and a sweep in (0, 360] degrees by magnitude')
+                arc = arc_points(center, radius, math.radians(start % 360), math.radians(sweep), 180)
+                if abs(sweep) == 360:
+                    arc[-1] = arc[0][:]
+                add('curve', points=arc)
+                mark(arc[90])
             elif kind == 'polygon':
                 vertices = points('points', 3, 16)
                 if len(set(map(tuple, vertices))) != len(vertices) or abs(sum(
@@ -268,10 +357,15 @@ def compile_spec(value):
                     raise ValueError('Angle requires two noncollinear rays')
                 radius = min(x[1] - x[0], y[1] - y[0], math.dist(a,b)*3, math.dist(c,b)*3) * .10
                 start = math.atan2(u[1], u[0])
-                arc = [[b[0] + radius*math.cos(start+theta*i/40), b[1] + radius*math.sin(start+theta*i/40)]
-                       for i in range(41)]
-                add('curve', points=arc)
-                mark(arc[20])
+                if abs(abs(theta) - math.pi / 2) < 1e-9:
+                    corner = [b[i] + radius * (u[i] + v[i]) for i in range(2)]
+                    marker = [[b[i] + radius * direction[i] for i in range(2)] for direction in (u, v)]
+                    add('curve', points=[marker[0], corner, marker[1]])
+                    mark(corner)
+                else:
+                    arc = arc_points(b, radius, start, theta, 40)
+                    add('curve', points=arc)
+                    mark(arc[20])
             elif kind == 'asymptote':
                 axis, at = item.get('axis'), number(item.get('at'))
                 if axis not in ('x', 'y'):
@@ -282,8 +376,17 @@ def compile_spec(value):
                 add('asymptote', axis=axis, at=at, label=label or f'{axis} = {at:g}')
             elif kind == 'function':
                 denominators = []
-                fn = expression(item.get('expr'), denominators=denominators)
+                expr = item.get('expr')
+                fn = expression(expr, denominators=denominators)
                 lo, hi = interval(item.get('domain', list(x)))
+                endpoint_values = {}
+                for endpoint, toward in ((lo, hi), (hi, lo)) if 'domain' in item else ():
+                    if fn(endpoint) is None and fn(endpoint + (toward - endpoint) * 1e-6) is not None:
+                        # Correct only a few ULPs of negative radicand at a declared boundary.
+                        endpoint_values[endpoint] = expression(expr, sqrt_roundoff=True)(endpoint)
+
+                def curve_value(x):
+                    return endpoint_values[x] if x in endpoint_values else fn(x)
                 ends = item.get('ends', [None, None])
                 if not isinstance(ends, list) or len(ends) != 2 or any(e not in (None, 'open', 'closed') for e in ends):
                     raise ValueError('ends must be two values: open, closed or null')
@@ -314,7 +417,7 @@ def compile_spec(value):
                 for a, b in zip(bounds, bounds[1:]):
                     left, right = a + offsets.get(a, 0), b - offsets.get(b, 0)
                     if left < right:
-                        paths.extend(sample(fn, left, right, y))
+                        paths.extend(sample(curve_value, left, right, y))
                 if not paths:
                     raise ValueError('Function has no visible, finite curve in the coordinate range')
                 for path in paths:
@@ -326,7 +429,7 @@ def compile_spec(value):
                         add('point', xy=[point, height], open=True, label='')
                 for endpoint, style in zip((lo, hi), ends):
                     if style:
-                        height = fn(endpoint)
+                        height = curve_value(endpoint)
                         if height is None:
                             raise ValueError('Marked endpoint is undefined')
                         add('point', xy=[endpoint, height], open=style == 'open', label='')
@@ -362,6 +465,54 @@ def compile_spec(value):
             raise ValueError(f'object {index} ({kind}): {exc}') from None
     return out
 
+
+
+GEOMETRY_TOPICS = re.compile(r'椭圆(?!机|形的图标)|双曲线|抛物线|圆锥曲线|焦点弦|平面几何|解析几何|两圆.{0,8}位置', re.I)
+GEOMETRY_RELATIONS = re.compile(r'垂直|平行|相交|相切|切点|垂足|证明|外接|内切|角平分|求.{0,12}(?:面积|角度)')
+GEOMETRY_OBJECTS = re.compile(r'三角形|四边形|平行四边形|外接圆|内切圆|圆心|弦长')
+GRAPH_TOPICS = re.compile(r'分段函数|函数.{0,12}图[像象]|图[像象].{0,12}(?:交点|对称|切线|渐近线|平移)|(?:竖直|水平|斜)渐近线')
+
+
+def require_figures(markdown):
+    """Check each recognizable geometry or graph-based answer block before rendering."""
+    blocks = []
+    heading = ''
+    prose = []
+    figures = set()
+    fence = None
+    for line in markdown.splitlines():
+        if fence:
+            closing, kind = fence
+            if closing.fullmatch(line):
+                figures.add(kind)
+                fence = None
+            continue
+        opening = FENCE.fullmatch(line)
+        if opening:
+            marker, info = opening.groups()
+            fence = (re.compile(r'^[ ]{0,3}' + re.escape(marker[0]) + '{' + str(len(marker)) + r',}[ \t]*$'), info.strip())
+        elif re.match(r'^ {0,3}##[ \t]+', line):
+            blocks.append((heading, prose, figures))
+            heading, prose, figures = line.lstrip()[2:].strip(), [], set()
+        else:
+            prose.append(line)
+    blocks.append((heading, prose, figures))
+    missing = []
+    intro = ''
+    for index, (heading, prose, figures) in enumerate(blocks):
+        if index == 0 and len(blocks) > 1:
+            intro = next((line for line in prose if line.startswith('# ')), '')
+            continue
+        if any(line.strip() == '<!-- diagram: omit -->' for line in prose):
+            continue
+        topic = '\n'.join([intro if index == 1 else '', heading, *prose])
+        geometry = GEOMETRY_TOPICS.search(topic) or (GEOMETRY_OBJECTS.search(topic) and GEOMETRY_RELATIONS.search(topic))
+        if geometry and 'diagram' not in figures:
+            missing.append(f'「{heading[:80] or "正文"}」涉及几何构造，请在该题解析中补上 diagram 围栏')
+        elif not geometry and GRAPH_TOPICS.search(topic) and not figures.intersection(('plot', 'diagram')):
+            missing.append(f'「{heading[:80] or "正文"}」涉及函数图像，请在该题解析中补上 plot 或 diagram 围栏')
+    if missing:
+        raise ValueError('Diagram missing: ' + '。'.join(missing))
 
 def draw(spec, path, render):
     if not VENDOR.is_file() or not SCRIPT.is_file():
@@ -420,7 +571,7 @@ def prepare(markdown, directory, render):
                 if not VENDOR.is_file() or not SCRIPT.is_file():
                     raise CloudError('Local JSXGraph runtime is missing', diagnostic='diagram_runtime_missing')
                 version = hashlib.sha256(b''.join(p.read_bytes() for p in
-                    (Path(__file__), VENDOR, SCRIPT, BASE / 'chromium_render.cjs'))).digest()
+                    (Path(__file__), BASE / 'plot_render.py', VENDOR, SCRIPT, BASE / 'chromium_render.cjs'))).digest()
             directory.mkdir(parents=True, exist_ok=True)
             path = directory / (hashlib.sha256(version + raw.encode('utf-8')).hexdigest() + '.png')
             if not (checksum := png_hash(path)):

@@ -18,6 +18,24 @@ class FeatureTests(unittest.TestCase):
             with self.assertRaises(CloudError):
                 pipeline.requested_image(invalid)
 
+    def test_titles_use_bounded_overviews_without_trailing_ellipsis(self):
+        summary = "甲乙丙丁戊己庚辛壬癸子丑寅卯辰巳午未申酉戌亥乾坤天地"
+        draft = f"<!-- summary: {summary} -->\n## 题目"
+        self.assertEqual(q.result_title("67", draft, distinguish=True), "67 答·" + summary[:14])
+        self.assertEqual(q.result_title("67", draft), "67 " + summary[:24])
+        for ending in ("…", "……", "..."):
+            self.assertEqual(q.result_title("原题" + ending, "<!-- summary: 结论" + ending + " -->"), "原题 结论")
+
+    def test_image_caption_keeps_content_and_math_without_draft_formatting(self):
+        markdown = (
+            "<!-- summary: 隐藏概述 -->\n# 示意图\n\n> **重点**和_说明_\n"
+            "- [示意](https://example.invalid/p) 与 :blue[术语]\n"
+            "1. 算式 $x*y=4$\n\n```text\n`A`\n```\n"
+        )
+        content = "示意图\n\n重点和说明\n示意 与 术语\n算式 $x*y=4$\n\nA"
+        self.assertEqual(pipeline.clean_image_caption(markdown), content)
+        self.assertEqual(pipeline.clean_image_caption(content), content)
+
     def test_context_order_and_isolation(self):
         self.assertEqual(sorted(map(q.number, ('4.10 Next', '4.2 Middle', '4 Root'))), [(4,), (4, 2), (4, 10)])
         records = {item: {} for item in ('root', 'other')}

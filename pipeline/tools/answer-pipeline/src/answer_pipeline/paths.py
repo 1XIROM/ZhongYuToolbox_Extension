@@ -41,17 +41,22 @@ class Layout:
 
     page_size: str = "A4 landscape"
     page_margin: str = "12mm 16mm 10mm"
-    body_pt: float = 11.0
-    answer_pt: float = 12.0
-    analysis_pt: float = 14.0
-    heading_pt: float = 13.0
-    subheading_pt: float = 12.0
-    quote_pt: float = 9.5
+    body_pt: float = 14.0
+    answer_pt: float = 16.0
+    analysis_pt: float = 15.0
+    heading_pt: float = 16.0
+    subheading_pt: float = 15.0
+    quote_pt: float = 13.0
     line_height: float = 1.7
     doc_width: str = "297mm"
     doc_min_height: str = "210mm"
     page_bg: str = "#1c1f26"
     paper_bg: str = "#fff"
+    reader: bool = False
+
+    @classmethod
+    def split_view(cls):
+        return cls(page_margin="9mm 20mm 10mm 12mm", line_height=1.5, reader=True)
 
 
 @dataclass

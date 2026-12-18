@@ -20,7 +20,7 @@ OPERATORS = {ast.Add: operator.add, ast.Sub: operator.sub, ast.Mult: operator.mu
              ast.Div: operator.truediv, ast.Pow: math.pow}
 
 
-def expression(text, *, denominators=None):
+def expression(text, *, denominators=None, sqrt_roundoff=False):
     if not isinstance(text, str) or not 0 < len(text) <= 180:
         raise ValueError("expr 必须是长度不超过 180 的公式")
     try:
@@ -50,6 +50,11 @@ def expression(text, *, denominators=None):
         if (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
                 and node.func.id in FUNCTIONS and len(node.args) == 1 and not node.keywords):
             inner, fn = compile_node(node.args[0]), FUNCTIONS[node.func.id]
+            if sqrt_roundoff and node.func.id == "sqrt":
+                def endpoint_sqrt(x):
+                    value = inner(x)
+                    return math.sqrt(0.0 if -8 * math.ulp(1.0) <= value < 0 else value)
+                return endpoint_sqrt
             return lambda x: fn(inner(x))
         raise ValueError("公式仅支持 x、数值、pi、e、四则运算、乘方及常见一元数学函数")
 

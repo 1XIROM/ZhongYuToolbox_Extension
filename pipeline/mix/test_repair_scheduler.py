@@ -58,6 +58,26 @@ class RenderRepairTests(unittest.TestCase):
             self.assertEqual(draft.read_text(encoding='utf-8'), fixed + '\n')
             self.assertTrue(entry['render_repair']['validated'])
 
+    def test_missing_geometry_figure_requests_original_model_repair(self):
+        original = '# 数学\n## 椭圆焦点弦\n正文。\n'
+        fixed = original + '```diagram\n{}\n```\n'
+        for route, runner in [('codex', 'run_codex'), ('deepseek', 'run_harness')]:
+            with self.subTest(route=route), tempfile.TemporaryDirectory() as folder:
+                root = Path(folder)
+                draft = root / 'answer.md'
+                draft.write_text(original, encoding='utf-8')
+                entry = {}
+                with (patch.object(pipeline, 'render') as render,
+                      patch.object(pipeline, runner, return_value=fixed) as model):
+                    pipeline.render_with_repair(route, argparse.Namespace(ds_engine='harness'), root,
+                                                draft, root / 'answer.html', entry, lambda: None)
+                render.assert_called_once()
+                model.assert_called_once()
+                self.assertIn('Diagram missing', model.call_args.args[1])
+                self.assertIn('ellipse_intersection', model.call_args.args[1])
+                self.assertEqual(draft.read_text(encoding='utf-8'), fixed)
+                self.assertTrue(entry['render_repair']['validated'])
+
     def test_failed_candidates_are_bounded_and_infrastructure_failure_is_not_sent(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)

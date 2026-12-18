@@ -85,7 +85,11 @@ class TestConfig(unittest.TestCase):
     def test_layout_defaults_match_design(self):
         lay = Layout()
         self.assertEqual(lay.page_size, "A4 landscape")
-        self.assertEqual(lay.analysis_pt, 14)
+        self.assertEqual(
+            (lay.body_pt, lay.answer_pt, lay.analysis_pt, lay.heading_pt, lay.subheading_pt, lay.quote_pt),
+            (14, 16, 15, 16, 15, 13),
+        )
+        self.assertFalse(lay.reader)
         self.assertIn("break-before", __import__("answer_pipeline.render", fromlist=["x"]).css_for(lay))
 
 
