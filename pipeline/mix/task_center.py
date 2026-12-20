@@ -7,6 +7,8 @@ import re
 import time
 from pathlib import Path
 
+from model_config import ROUTE as CUSTOM_ROUTE
+
 FOLDER_NAME = "任务中心"
 ROUTES = {"codex": "Codex", "deepseek": "DeepSeek Harness", "workbuddy": "WorkBuddy",
           "screenshot": "截屏", "task-center": "状态报告"}
@@ -16,6 +18,10 @@ STAGES = {"discover": "发现笔记", "model": "生成答案", "workbuddy_dispat
           "note_register": "登记笔记", "cloud_readback": "云端回读", "capture": "截屏",
           "cloud_scan": "扫描云笔记", "task": "处理任务", "preflight": "启动检查",
           "oss_credentials": "准备上传凭证", "oss_put": "上传图片资源"}
+
+
+def valid_route(route):
+    return isinstance(route, str) and (route in ROUTES or bool(CUSTOM_ROUTE.fullmatch(route)))
 
 
 def _flag(value):
@@ -42,7 +48,7 @@ def command_folder(notes):
 
 
 def _events(root, route, task_id):
-    if not re.fullmatch(r"[a-f0-9]{12,32}", task_id, re.I) or route not in ROUTES:
+    if not re.fullmatch(r"[a-f0-9]{12,32}", task_id, re.I) or not valid_route(route):
         return []
     directories = ("capture", "screenshot") if route == "screenshot" else (route,)
     rows = []
@@ -72,7 +78,7 @@ def image_uploaded(entry):
 
 
 def manually_failed(root, route, task_id):
-    if route not in ROUTES or not re.fullmatch(r"[a-f0-9]{12,32}", task_id, re.I):
+    if not valid_route(route) or not re.fullmatch(r"[a-f0-9]{12,32}", task_id, re.I):
         return False
     return (Path(root) / "state" / "manual-failures" / f"{route}-{task_id.lower()}").is_file()
 
@@ -104,7 +110,7 @@ def snapshot(root, account, now=None):
         if not isinstance(entry, dict):
             continue
         route = entry.get("route")
-        if route not in ROUTES:
+        if not valid_route(route):
             continue
         source = entry.get("source_id", key)
         task_id = entry.get("task_id") or hashlib.sha256(
@@ -155,7 +161,8 @@ def snapshot(root, account, now=None):
         else:
             status = "待处理"
         title = re.sub(r"[\r\n\x00-\x1f]", " ", str(entry.get("title") or task_id))[:100]
-        tasks.append({"id": task_id[:20], "route": route, "route_name": ROUTES[route], "title": title,
+        name = ROUTES.get(route) or re.sub(r"[\x00-\x1f\x7f]", " ", str(entry.get("route_name") or route))[:100]
+        tasks.append({"id": task_id[:20], "route": route, "route_name": name, "title": title,
                       "status": status, "stage": STAGES.get(stage, stage[:32]) if stage else "",
                       "updated_at": updated, "retry_at": retry_at if retry_at > now else None,
                       "error": error})

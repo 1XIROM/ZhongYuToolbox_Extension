@@ -7,6 +7,10 @@ const childProcess = require('node:child_process');
 
 const LEGACY_WORKBUDDY_RECEIPT_TIMEOUT_MS = 25 * 60_000;
 const ROUTES = new Set(['codex', 'deepseek', 'workbuddy', 'screenshot', 'task-center']);
+const customRoute = value => typeof value === 'string' && /^model-[a-z0-9][a-z0-9-]{0,39}$/.test(value);
+const validRoute = value => ROUTES.has(value) || customRoute(value);
+const safeLabel = value => typeof value === 'string' ? value.replace(/[\u0000-\u001f\u007f]/g, ' ').slice(0, 120) : '';
+const modelId = value => typeof value === 'string' && /^[A-Za-z0-9_./:-]{1,120}$/.test(value) ? value : '';
 const STAGES = {
     discover: '发现笔记', model: '生成答案', workbuddy_dispatch: '发送给 WorkBuddy',
     workbuddy_receipt: '等待 WorkBuddy 草稿',
@@ -49,7 +53,7 @@ function markFailed(root, rows) {
     fs.mkdirSync(path.join(root, 'state', 'manual-failures'), { recursive: true });
     let count = 0;
     for (const { route, id } of rows) {
-        if (!ROUTES.has(route) || !/^[a-f0-9]{12,32}$/i.test(id)) continue;
+        if (!validRoute(route) || !/^[a-f0-9]{12,32}$/i.test(id)) continue;
         try {
             fs.writeFileSync(failurePath(root, route, id), '', { flag: 'wx' });
             count++;
@@ -72,7 +76,7 @@ function buildStatus(root, now = Date.now(), limit = 200) {
         const ledger = readJson(path.join(stateDir, name));
         if (!ledger || typeof ledger !== 'object' || Array.isArray(ledger)) continue;
         for (const entry of Object.values(ledger)) {
-            if (!entry || typeof entry !== 'object' || !ROUTES.has(entry.route)) continue;
+            if (!entry || typeof entry !== 'object' || !validRoute(entry.route)) continue;
             const source = Object.keys(ledger).find(key => ledger[key] === entry) || '';
             const derived = source ? crypto.createHash('sha256').update(JSON.stringify([name.slice(0, -5), source]).replace(',', ', ')).digest('hex').slice(0, 20) : '';
             const id = typeof entry.task_id === 'string' && /^[a-f0-9]{12,32}$/i.test(entry.task_id) ? entry.task_id : derived;
@@ -86,7 +90,10 @@ function buildStatus(root, now = Date.now(), limit = 200) {
             }
             byTask.set(`${entry.route}:${id}`, {
                 id, route: entry.route, title: String(entry.title || id).replace(/[\r\n\u0000-\u001f]/g, ' ').slice(0, 100),
-                uploaded: entry.uploaded === true || imageUploaded, timedOut: entry.timed_out, created: Number(entry.created) || 0
+                uploaded: entry.uploaded === true || imageUploaded, timedOut: entry.timed_out, created: Number(entry.created) || 0,
+                ...(customRoute(entry.route) ? { routeName: safeLabel(entry.route_name),
+                    client: entry.route_client === 'codex' ? 'Codex' : entry.route_client === 'deepseek' ? 'DeepSeek Harness' : '',
+                    model: modelId(entry.route_model) } : {})
             });
         }
     }
@@ -119,7 +126,8 @@ function buildStatus(root, now = Date.now(), limit = 200) {
     }
 
     const logsDir = path.join(root, 'logs');
-    for (const route of ROUTES) {
+    const routes = new Set([...ROUTES, ...[...byTask.values()].map(task => task.route)]);
+    for (const route of routes) {
         const dirs = route === 'screenshot' ? ['capture', 'screenshot'] : route === 'codex' ? ['codex', 'codex-image'] : [route];
         let files = [];
         for (const dirName of dirs) {
@@ -207,7 +215,7 @@ function buildStatus(root, now = Date.now(), limit = 200) {
         else if (task.status === '已跳过（超时）') counts.skipped++;
         else if (task.status === '已回传') counts.uploaded++;
         else counts.queued++;
-        task.routeName = ROUTE_NAMES[task.route];
+        task.routeName = ROUTE_NAMES[task.route] || task.routeName || task.route;
         delete task.uploaded;
         delete task.created;
         delete task.timedOut;
@@ -263,7 +271,7 @@ async function servePreview(res, root, url, action) {
             : reply(status, { code, error });
     }
     try {
-        if (!ROUTES.has(route) || !/^[a-f0-9]{12,32}$/.test(id || ''))
+        if (!validRoute(route) || !/^[a-f0-9]{12,32}$/.test(id || ''))
             return reply(400, { error: '任务号或线路无效' });
         const row = buildStatus(root, Date.now(), Infinity).tasks.find(task => task.route === route && task.id === id);
         if (!row) return reply(404, { error: '找不到本机任务记录' });

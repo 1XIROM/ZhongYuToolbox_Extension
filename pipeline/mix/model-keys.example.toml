@@ -7,3 +7,83 @@ model = ""
 api_key = ""
 base_url = "" # OpenAI-compatible Chat Completions base URL
 model = ""
+
+# 复制到 model-keys.local.toml 后，按需要填入实际服务商的模型 ID，再启用。
+# 每段对应一个云笔记根目录下的私有文件夹；同一 ID 的任务会复用历史记录。
+[[model_routes]]
+id = "gpt-62-sol"
+folder = "GPT-6.2 Sol"
+client = "codex"
+model = "gpt-6.2-sol"
+enabled = false
+fa = "off"
+image = "explicit"
+
+[[model_routes]]
+id = "gpt-63-astra"
+folder = "GPT-6.3 Astra"
+client = "codex"
+model = "gpt-6.3-astra"
+enabled = false
+fa = "off"
+image = "explicit"
+
+[[model_routes]]
+id = "deepseek-flash"
+folder = "DeepSeek Flash"
+client = "deepseek"
+model = "deepseek-flash"
+enabled = false
+# 若 [deepseek] 未填 Key，取消 provider 注释并替换为 Harness 中的提供商名。
+# provider = "deepseek-official" # 示例，核对本机 profile 中的名字。
+fa = "off"
+image = "explicit"
+
+[[model_routes]]
+id = "deepseek-v4-pro"
+folder = "DeepSeek V4 Pro"
+client = "deepseek"
+model = "deepseek-v4-pro"
+enabled = false
+# provider = "deepseek-official" # 示例，核对本机 profile 中的名字。
+fa = "off"
+image = "off"
+accept_images = false
+
+# 后续线路：填写该连接实际提供的模型 ID，并补齐连接后启用。
+[[model_routes]]
+id = "claude-sonnet"
+folder = "Claude Sonnet 5.5"
+client = "deepseek"
+model = ""
+connection = "claude"
+enabled = false
+fa = "off"
+image = "off"
+
+[[model_routes]]
+id = "gemini-helium"
+folder = "Gemini Helium"
+client = "deepseek"
+model = ""
+connection = "gemini"
+enabled = false
+fa = "off"
+image = "off"
+
+[connections.claude]
+api_key = ""
+base_url = ""
+protocol = "anthropic-messages"
+
+[connections.gemini]
+api_key = ""
+base_url = ""
+protocol = "google-generative-ai"
+
+# 其他提供商：使用独立 connection，不能继承原地址的 Key。
+# 在对应 [[model_routes]] 里填 connection = "another-provider"，不要同时填 provider。
+# [connections.another-provider]
+# api_key = ""
+# base_url = ""
+# protocol = "anthropic-messages" # 或 openai-completions、openai-responses、google-generative-ai（Harness）

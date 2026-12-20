@@ -230,3 +230,44 @@ test('page preview failure keeps the PDF and HTML links and only exposes a safe 
         }
     }
 });
+
+
+test('configured routes are shown, previewable and markable without exposing credentials', async (t) => {
+    const http = require('node:http');
+    const root = temp();
+    const route = 'model-special';
+    const id = '9'.repeat(20);
+    const account = 'a'.repeat(64);
+    t.after(() => {
+        const checked = fs.realpathSync(root);
+        if (path.basename(checked).startsWith('mix-status-') && path.dirname(checked) === fs.realpathSync(os.tmpdir())) {
+            fs.rmSync(checked, { recursive: true, force: true });
+        }
+    });
+    write(root, `state/${account}.json`, { task: { route, task_id: id, route_name: '????',
+        route_model: 'fixture-model', route_client: 'deepseek', api_key: 'private fixture key' } });
+    write(root, `output/${route}/${id}.html`, '<p>custom route fixture</p>');
+    write(root, `logs/${route}/${id}.jsonl`, JSON.stringify({ stage: 'task', ok: false, error: 'CloudError' }));
+    const server = http.createServer((req, res) => api.handle(req, res, root));
+    await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+    try {
+        const base = `http://127.0.0.1:${server.address().port}/api/task-center`;
+        const response = await fetch(base);
+        const body = await response.text();
+        assert.doesNotMatch(body, /api_key|private fixture key/);
+        const row = JSON.parse(body).tasks[0];
+        assert.deepEqual([row.routeName, row.client, row.model], ['????', 'DeepSeek Harness', 'fixture-model']);
+        const query = new URLSearchParams({ route, id });
+        const detail = await fetch(`${base}/detail?${query}`);
+        assert.equal(detail.status, 200);
+        assert.equal((await detail.json()).html, true);
+        const html = await fetch(`${base}/html?${query}`);
+        assert.equal(await html.text(), '<p>custom route fixture</p>');
+        const invalid = await fetch(`${base}/detail?${new URLSearchParams({route: 'model-../codex', id})}`);
+        assert.equal(invalid.status, 400);
+        const marked = await fetch(`${base}/mark-failed?${query}`, {method: 'POST',
+            headers: {'X-Task-Center-Action': 'mark-failed', origin: new URL(base).origin}});
+        assert.equal(marked.status, 200);
+        assert.equal((await marked.json()).tasks[0].manuallyFailed, true);
+    } finally { await new Promise(resolve => server.close(resolve)); }
+});

@@ -10,7 +10,7 @@
 
 1. 在云笔记根目录建立所用线路的私有文件夹。菜单 `6` 使用 `Codex`、`DeepSeek Harness` 和 `WorkBuddy`。启用截屏还需建立「截屏」文件夹。
 2. 先选 `1` 只读自检，再选 `2` 生成本地答案，确认模型权限和渲染效果。
-3. 选 `6` 同时监测 Codex、DeepSeek Harness 和 WorkBuddy，默认启用 DeepSeek Harness 完全访问（标题含 `[FA]` 或以独立的 `FA` 开头）、主屏截屏和 Codex 生图。WorkBuddy 使用独立版菜单 `9` 已绑定的会话。选 `7` 可在已配置的线路上分别开关 FA、截屏和生图。选 `D` 只运行 DeepSeek Harness 和 Codex。监测每 10 秒扫描，结果回传到来源文件夹。
+3. 选 `6` 同时监测 Codex、DeepSeek Harness 和 WorkBuddy，默认启用 DeepSeek Harness 完全访问（标题含 `[FA]` 或以独立的 `FA` 开头）、主屏截屏和 Codex 生图。WorkBuddy 使用独立版菜单 `9` 已绑定的会话。选 `7` 可在已配置的线路上分别开关 FA、截屏和生图。选 `D` 只监测原有的 `DeepSeek Harness` 和 `Codex` 文件夹。监测每 10 秒统一拉取一次云笔记列表，结果回传到来源文件夹。
 4. 用 `L` 查找失败任务，用 `R` 按恢复菜单列出的任务号继续处理。打开菜单和运行只读自检均不调用模型。素材、草稿与结果默认位于 `pipeline/mix/input/`、`pipeline/mix/drafts/` 和 `pipeline/mix/output/`。
 
 学校账号状态用 Windows DPAPI 保存在本机。可选的文字和生图 API Key 分别填入 Git 忽略的本机 TOML 文件。配置顺序、目录约定与检查命令见 [混合版说明](pipeline/mix/README.md)。
@@ -30,6 +30,12 @@
 WorkBuddy 在草稿的 `<!-- summary: … -->` 中拟定回答概述，由程序生成回传标题：有编号时用「编号 概述」，无编号时用「原笔记标题 概述」。新结果不再显示 `[答题结果 …]` 前缀，已有云端结果不自动改名。
 
 打开 [`答题-WorkBuddy.bat`](答题-WorkBuddy.bat)。在云笔记根目录建立 `WorkBuddy` 文件夹，在 WorkBuddy 的 memory 中保存长期任务规范，打开左侧置顶的专用会话后用菜单 `9` 绑定。每轮发送当前笔记的标题、原生正文、图片清单和草稿路径。已有置顶会话请用新版长期规范更新 memory 中的读题规则。选择 `6` 后每 10 秒扫描该文件夹，渲染通过的结果回传到同一文件夹。独立版与混合版共用本地账号、队列和渲染工具，监测时一次启动一个入口。已配置学校账号时可直接复用。详见 [WorkBuddy 会话设置](pipeline/mix/README.md#workbuddy-会话)。
+
+### 添加模型专用文件夹
+
+在 `pipeline/mix/model-keys.local.toml` 启用 [`[[model_routes]]`](pipeline/mix/README.md#为更多模型添加专用文件夹)，再在云笔记根目录创建同名私有文件夹。菜单 `6`、`7` 可处理新线路；每条线路可单独设置模型、完全访问（仅 Harness）和生图。要让某条线路使用自己的 API Key，在该线路设置 `connection`，并填写对应的 `[connections.名称]`，不必改动原线路的 Key。
+
+修改本机 TOML 后需要重启混合版；仅在云端创建或改名文件夹则等下一轮扫描即可。增加文件夹不会增加列表轮询频率，只有实际处理笔记时才会产生素材下载、结果上传和回读等请求。
 
 ### 配置 Codex
 

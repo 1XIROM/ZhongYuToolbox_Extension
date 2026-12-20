@@ -22,12 +22,12 @@ Codex 与 DeepSeek 按云笔记根目录下的文件夹名称匹配，忽略大�
 3. 生成答案并回传通过校验的结果
 4. 仅回传已渲染的本地结果
 5. 首次配置或更改账号和答题线路
-6. 每 10 秒监测 Codex、DeepSeek Harness 和 WorkBuddy，默认启用 FA、主屏截屏和 Codex 生图
+6. 每 10 秒监测 Codex、DeepSeek Harness、WorkBuddy 及本地配置的模型线路，默认启用 FA、截屏和生图
 7. 自定义监测功能
 8. 单次生成本地答案，允许标题含 [FA] 或以独立 FA 开头的 DeepSeek 笔记使用完全访问
 
 D. 每 10 秒扫描、答题并回传，仅运行 DeepSeek Harness 和 Codex
-I. 持续监测并启用 Codex 生图
+I. 持续监测并启用生图（按线路设置）
 S. 持续监测并启用主屏截屏回传
 L. 查看近期失败和任务日志
 R. 按本地任务号恢复
@@ -170,8 +170,8 @@ def main(arguments, default_route="mix"):
             if key == "7" and default_route == "mix":
                 action = list(WATCH)
                 for flag, prompt in (
-                    (FA, "允许标题含 [FA] 或以独立 FA 开头的 DeepSeek 笔记使用完全访问？[Y/N] "),
-                    (IMAGE, "启用 Codex 生图？[Y/N] "),
+                    (FA, "允许已授权线路中带 [FA] 或以独立 FA 开头的笔记使用完全访问？[Y/N] "),
+                    (IMAGE, "启用支持生图的线路？[Y/N] "),
                     (SCREENSHOT, "启用截屏笔记？[Y/N] "),
                 ):
                     if read_choice(prompt, ("Y", "N")) == "Y":

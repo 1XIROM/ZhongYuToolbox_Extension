@@ -44,7 +44,46 @@ Windows 上自动处理云笔记推荐使用仓库根目录的 [混合批处理]
 
 把 [文字模型模板](model-keys.example.toml) 复制为 `model-keys.local.toml`。在 `[codex]` 和 `[deepseek]` 分别填写 Key、对应的 API 基址与模型 ID。Codex 线路使用 Responses API，DeepSeek Harness 线路使用兼容 Chat Completions 的 provider。该线路留空时沿用它的客户端配置。已填写的 Key 被拒绝时保留失败记录，由使用者修正配置。
 
-把 [生图模板](image-api.example.toml) 复制为 `image-api.local.toml`。生图先读取该文件，Key 留空时读取 `MIX_KEDAYA_IMAGE_API_KEY`。生图不会沿用文字模型 Key。可以给 `Codex` 文件夹里的笔记标题加 `[生图调试]` 明确请求生图，或由 Codex 在启用生图时按请求产生生图指令。图片按原始尺寸保存，不再追加任务号水印。附有文字说明时，云笔记先显示图片，再附文字页。两个 `.local.toml` 都被 Git 忽略。
+#### 为更多模型添加专用文件夹
+
+打开 `model-keys.local.toml`；如果没有，就从 `model-keys.example.toml` 复制一份。模板附六个默认关闭的示例：要启用已有示例，直接改它的 `enabled`，不要追加同名条目。模型 ID 以自己的客户端或服务商实际提供的 ID 为准。
+
+```toml
+[[model_routes]]
+id = "gpt-62-sol"
+folder = "GPT-6.2 Sol"
+client = "codex"
+model = "gpt-6.2-sol"
+enabled = true
+fa = "off"
+image = "explicit"
+```
+
+- 在云笔记**根目录**创建同名私有文件夹。完整名称匹配、忽略大小写；每条线路的 `id` 和 `folder` 都要唯一。菜单 `6`、`7` 和普通混合版处理已启用线路；菜单 `D` 与各独立入口仍只处理原文件夹。
+- `client` 用 `codex` 或 `deepseek`。默认使用相应的 `[codex]` / `[deepseek]` 节里的 Key 和地址。没有本地 Key 时用该客户端配置；新 Harness 线路此时须填写客户端已配置的 `provider`，可用 `profile` 指定配置。若服务商不同，使用 `connection = "名称"` 加 `[connections.名称]`，独立填写 `base_url`、`api_key`、`protocol`。Codex 仅支持 `responses`；Harness 连接可按已安装客户端支持情况使用 `openai-completions`、`openai-responses`、`anthropic-messages` 或 `google-generative-ai`。使用新协议前先测试文字、附件及必要的工具调用。
+- `fa = "off"` 为默认；Harness 可选 `"tagged"`，还须菜单允许 FA，且原笔记标题含 `[FA]` 或以独立 `FA` 开头。学习辅助和显式生图不进入 FA。提示词仍禁止关机、重启、断网等危险操作，但不能替代系统权限隔离；不要对共享目录或不可信素材启用 FA。
+- `image = "off"` 为默认；`"explicit"` 只接受标题含 `[生图]` 或 `[生图调试]`；`"auto"` 也允许模型响应明确生图请求。还须在菜单打开生图。绘制数学、几何和圆锥曲线仍优先使用本地绘图。生图用下方单独的凭据，不随文字 Key 传递。
+- 对不支持读图的模型设 `accept_images = false`，发现已交付给模型的素材含图片时停止并报错，不会丢图后答题。云笔记中只有已确认的原生文字页才可能没有图片。不同文件夹各自维护同编号上下文。修改配置后重启混合版；不要用同一 `id` 改模型来恢复旧任务。
+- 单个线路的字段、连接或模型权限有误时会提示或记录该线路错误，其余线路照常处理。整个 TOML 有语法错误时须先修正。任务中心显示新线路的文件夹、客户端和模型，结果仍回传到来源文件夹。
+
+#### 为单条线路配置独立 API Key
+
+在已有的 `[[model_routes]]` 里加 `connection = "sol-private"`，然后在同一个本机 TOML 末尾添加对应的连接：
+
+```toml
+[connections.sol-private]
+api_key = "在本机替换成自己的 Key"
+base_url = "https://provider.example/v1"
+protocol = "responses"
+```
+
+连接名须与 `connection` 一致。`base_url` 填服务商的 API 基址，不含 `/responses` 或 `/chat/completions` 请求路径。Codex 用 `responses`；Harness 若用兼容 Chat Completions 的接口，则填 `openai-completions`。为线路设置 `connection` 后不要再填 `provider`。顶部 `[codex]` 和 `[deepseek]` 保持原样，避免改变原线路。不要提交本机 TOML 或真实 Key。
+
+#### 文件夹何时生效
+
+菜单 `6`、`7` 默认每 10 秒共享一次云笔记列表扫描，再在本地匹配已启用的文件夹，不按文件夹分别请求列表。新建或改名在下一次拿到的列表包含该变更时生效；等待时间取决于离下一轮还有多久，不是从创建时重新计时。云端不会主动通知 CMD，也不会清除已经打印的错误。若要核对扫描时间，可查看 `logs/runs/` 对应运行日志的 `cloud_scan` 记录。空文件夹本身不会触发模型请求。
+
+把 [生图模板](image-api.example.toml) 复制为 `image-api.local.toml`。生图先读取该文件，Key 留空时读取 `MIX_KEDAYA_IMAGE_API_KEY`。生图不会沿用文字模型 Key。可以给 `Codex` 或允许生图的模型文件夹里的笔记标题加 `[生图]` 或 `[生图调试]` 明确请求生图，或由 Codex 在启用生图时按请求产生生图指令。图片按原始尺寸保存，不再追加任务号水印。附有文字说明时，云笔记先显示图片，再附文字页。两个 `.local.toml` 都被 Git 忽略。
 
 ## Toolbox 任务状态
 

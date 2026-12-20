@@ -47,7 +47,8 @@
         }
         for (const row of rows) {
             const tr = document.createElement('tr');
-            const vals = [row.routeName, row.title, row.status, row.stage,
+            const route = [row.routeName, row.client, row.model].filter(Boolean).join(' · ');
+            const vals = [route, row.title, row.status, row.stage,
                 row.updatedAt ? new Date(row.updatedAt).toLocaleString() : '\u2014',
                 row.retryAt ? new Date(row.retryAt).toLocaleString() : '\u2014', row.error || '\u2014'];
             for (const value of vals) {
@@ -78,7 +79,7 @@
     async function showDetail(row) {
         const query = new URLSearchParams({ route: row.route, id: row.id });
         const url = (action, extra = {}) => `/api/task-center/${action}?${new URLSearchParams([...query, ...Object.entries(extra)])}`;
-        const pane = window.pagePreview.open(row.title, `${row.routeName} · ${row.status} · ${row.id}`);
+        const pane = window.pagePreview.open(row.title, [row.routeName, row.client, row.model, row.status, row.id].filter(Boolean).join(' · '));
         pane.button('复制任务号', () => pane.copy(row.id));
         pane.message([row.stage, row.error, row.retryAt && `下次重试：${new Date(row.retryAt).toLocaleString()}`].filter(Boolean).join(' · '));
         try {
