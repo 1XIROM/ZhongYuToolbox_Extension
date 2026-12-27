@@ -29,8 +29,11 @@ set "MIX_BOOT_LOG=%~dp0logs\runs\launcher.log"
 set "PYEXE="
 set "PYARGS="
 if exist "%~dp0.venv\Scripts\python.exe" (
-  "%~dp0.venv\Scripts\python.exe" -IBc "import sys; assert sys.version_info >= (3, 10)" >nul 2>&1
-  if not errorlevel 1 set "PYEXE=%~dp0.venv\Scripts\python.exe"
+  "%~dp0.venv\Scripts\python.exe" -IB "%~dp0windows_integrity.py" >nul 2>&1
+  if not errorlevel 1 (
+    "%~dp0.venv\Scripts\python.exe" -IBc "import sys; assert sys.version_info >= (3, 10)" >nul 2>&1
+    if not errorlevel 1 set "PYEXE=%~dp0.venv\Scripts\python.exe"
+  )
 )
 if defined PYEXE goto :found
 py -3 -IBc "import sys; assert sys.version_info >= (3, 10)" >nul 2>&1
@@ -41,6 +44,11 @@ if not errorlevel 1 (
 )
 python -IBc "import sys; assert sys.version_info >= (3, 10)" >nul 2>&1
 if not errorlevel 1 set "PYEXE=python"
+if defined PYEXE goto :found
+if exist "%~dp0.venv\Scripts\python.exe" (
+  "%~dp0.venv\Scripts\python.exe" -IBc "import sys; assert sys.version_info >= (3, 10)" >nul 2>&1
+  if not errorlevel 1 set "PYEXE=%~dp0.venv\Scripts\python.exe"
+)
 if defined PYEXE goto :found
 if defined MIX_BOOT_LOG >>"%MIX_BOOT_LOG%" echo [%date% %time%] missing-python exit 2
 "%MIX_PS%" -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "%~dp0launcher-errors.ps1" python

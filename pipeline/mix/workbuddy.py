@@ -17,6 +17,7 @@ import unicodedata
 
 from cloudnotes import CloudError
 import task_log
+import windows_integrity
 from task_center import manually_failed
 
 
@@ -90,16 +91,18 @@ def matches_window_executable(image_path, executable_path):
     launcher = Path(executable_path).resolve()
     if image == launcher:
         return True
-    if launcher.name.casefold() != "workbuddyai.exe":
+    if launcher.name.casefold() not in {"workbuddy.exe", "workbuddyai.exe"}:
         return False
-    # WorkBuddy AI's launcher runs a versioned desktop app next to the launcher.
+    # WorkBuddy's current launcher runs a versioned WorkBuddy-app.exe. Older
+    # WorkBuddy AI builds used WorkBuddyAI-app.exe. Both are legitimate child
+    # windows of the installed launcher; other executables remain rejected.
     try:
         relative = image.relative_to(launcher.parent)
     except ValueError:
         return False
     parts = relative.parts
     return (len(parts) == 3 and parts[0].casefold() == "versions"
-            and parts[2].casefold() == "workbuddyai-app.exe")
+            and parts[2].casefold() in {"workbuddy-app.exe", "workbuddyai-app.exe"})
 
 
 def owned_by(window, exe):
@@ -149,65 +152,116 @@ def normalized_title(title):
     return " ".join(title.split())
 
 
-def conversation_matches(adapter, hwnd, title, proof=None):
+def header_candidates(header):
+    """Keep the complete title. Never use a substring match for a pinned chat."""
+    from PIL import ImageOps, ImageStat
+
+    # WorkBuddy's conversation body can scroll under the old 112-DIP crop.
+    # OCR sometimes drops leading glyphs in a wide strip on maximized windows.
+    yield header
+    gray = header.convert("L")
+    if ImageStat.Stat(gray).median[0] < 128:
+        gray = ImageOps.invert(gray)
+    ink = gray.point(lambda value: 255 if value < 128 else 0).getbbox()
+    if ink and ink[2] < gray.width and ink[0] > 0:
+        yield ImageOps.expand(gray.crop(ink), border=16, fill=255)
+
+
+def conversation_matches(adapter, hwnd, title, proof=None, *, foreground_only=False):
+    def failed(reason):
+        if proof is not None:
+            proof["reason"] = reason
+        return False
+
     expected = normalized_title(title)
     if not expected or expected.casefold() in NON_CONVERSATION_TITLES:
-        return False
-    image, _ = adapter.grab_window(hwnd)
+        return failed("conversation_name_required")
+    foreground = adapter.u.GetForegroundWindow() == hwnd
+    if foreground_only and not foreground:
+        return failed("workbuddy_waiting_foreground")
+    image, rect = adapter.grab_foreground(hwnd) if foreground else adapter.grab_window(hwnd)
     if image is None:
-        return False
+        return failed("workbuddy_header_capture_failed")
     # WorkBuddy draws its active conversation title in the header to the right
     # of the sidebar. Restrict OCR to that header, above the conversation body.
     scale = (adapter.u.GetDpiForWindow(hwnd) or 96) / 96
-    left, top, bottom = (round(value * scale) for value in (285, 40, 88))
-    right = min(image.width, left + round(400 * scale))
+    left, top, bottom = (round(value * scale) for value in (285, 42, 96))
+    right = min(image.width, left + round(740 * scale))
     if right <= left or image.height < bottom:
-        return False
+        return failed("workbuddy_header_out_of_bounds")
+    if foreground and (not rect or not all(
+        adapter.owns_screen_point(hwnd, rect[0] + x, rect[1] + y)
+        for x in (left + 1, (left + right) // 2, right - 1) for y in (top, (top + bottom) // 2, bottom - 1)
+    )):
+        return failed("workbuddy_header_obscured")
     header = image.crop((left, top, right, bottom))
     fingerprint = hashlib.sha256(header.tobytes()).digest()
     if proof is not None and proof.get("header") == (hwnd, fingerprint, title):
+        proof.pop("reason", None)
         return True
-    with io.BytesIO() as buffer:
-        header.save(buffer, format="PNG")
-        picture = base64.b64encode(buffer.getvalue())
-    language = "zh-Hans-CN" if re.search(r"[\u3400-\u9fff]", title) else "en-US"
-    try:
-        result = subprocess.run(
-            ["powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
-             "-File", str(Path(__file__).with_name("workbuddy-ocr.ps1")), language],
-            input=picture, capture_output=True, timeout=8,
-            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-        )
-    except (OSError, subprocess.TimeoutExpired):
-        return False
-    if result.returncode:
-        return False
-    lines = result.stdout.decode("utf-8", errors="replace").splitlines()
-    matched = any(normalized_title(line) == expected for line in lines)
+    matched = False
+    for candidate in header_candidates(header):
+        with io.BytesIO() as buffer:
+            candidate.save(buffer, format="PNG")
+            picture = base64.b64encode(buffer.getvalue())
+        language = "zh-Hans-CN" if re.search(r"[\u3400-\u9fff]", title) else "en-US"
+        try:
+            result = subprocess.run(
+                ["powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+                 "-File", str(Path(__file__).with_name("workbuddy-ocr.ps1")), language],
+                input=picture, capture_output=True, timeout=8,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            )
+        except subprocess.TimeoutExpired:
+            return failed("workbuddy_ocr_timeout")
+        except OSError:
+            return failed("workbuddy_ocr_unavailable")
+        if foreground and adapter.u.GetForegroundWindow() != hwnd:
+            return failed("workbuddy_waiting_foreground")
+        if result.returncode:
+            return failed("workbuddy_ocr_language_unavailable" if result.returncode == 2 else "workbuddy_ocr_error")
+        lines = result.stdout.decode("utf-8", errors="replace").splitlines()
+        matched = any(normalized_title(line) == expected for line in lines)
+        if matched:
+            break
     if matched and proof is not None:
         proof["header"] = (hwnd, fingerprint, title)
-    return matched
+        proof.pop("reason", None)
+    return matched or failed("workbuddy_conversation_mismatch")
 
 
-def bound_window(adapter, binding, proof=None):
+def bound_window(adapter, binding, proof=None, *, foreground_only=False):
     window = adapter.find_window(binding["title"], exact=True, owner=lambda hwnd: owned_by(hwnd, binding["exe"]))
     if window is None:
+        if proof is not None:
+            proof["reason"] = "bound_window_unavailable"
+        return None
+    if foreground_only and adapter.u.GetForegroundWindow() != window[0]:
+        if proof is not None:
+            proof["reason"] = "workbuddy_waiting_foreground"
+        return None
+    if foreground_only and adapter.u.IsIconic(window[0]):
+        if proof is not None:
+            proof["reason"] = "workbuddy_window_minimized"
         return None
     if binding["title"].casefold() not in APP_TITLES:
         return window
     hwnd = window[0]
     if binding.get("conversation_title"):
-        return window if conversation_matches(adapter, hwnd, binding["conversation_title"], proof) else None
+        return window if conversation_matches(adapter, hwnd, binding["conversation_title"], proof,
+                                              foreground_only=foreground_only) else None
     # Old bindings stored only the window/process identity. Never adopt a new
     # process on the strength of the generic application title alone.
     identity = process_identity(hwnd)
-    if identity and hwnd == binding.get("generic_hwnd") and identity == binding.get("generic_process"):
+    if not foreground_only and identity and hwnd == binding.get("generic_hwnd") and identity == binding.get("generic_process"):
         return window
+    if proof is not None:
+        proof["reason"] = "conversation_name_required"
     return None
 
 
 def find_bound(adapter, binding, proof=None):
-    return bound_window(adapter, binding, proof)
+    return bound_window(adapter, binding, proof, foreground_only=True)
 
 
 def bind(root, path, save):
@@ -226,7 +280,7 @@ def bind(root, path, save):
     generic = title.casefold() in APP_TITLES
     if generic:
         print("窗口标题只显示应用名。请让该窗口保持在置顶专用会话。")
-        if input("允许自动唤起此窗口并发送任务？[y/N] ").strip().lower() != "y":
+        if input("允许在该专用会话处于前台时投递任务？[y/N] ").strip().lower() != "y":
             return
     window = adapter.find_window(title, exact=True, owner=lambda hwnd: owned_by(hwnd, exe))
     if not window:
@@ -246,7 +300,14 @@ def bind(root, path, save):
         if not label or normalized_title(label).casefold() in NON_CONVERSATION_TITLES or len(label) > 150:
             raise CloudError("请输入置顶专用会话的名称")
         if not conversation_matches(adapter, window[0], label):
-            raise CloudError("无法核对会话名称。请将专用会话窗口还原并切到前台，确认名称和 Windows OCR 语言包。")
+            print("请在 20 秒内手动切到置顶专用会话；程序不会切换窗口。", flush=True)
+            deadline = time.monotonic() + 20
+            while time.monotonic() < deadline:
+                if conversation_matches(adapter, window[0], label, foreground_only=True):
+                    break
+                time.sleep(0.5)
+            else:
+                raise CloudError("无法核对会话名称。请确认前台显示完整会话名，且安装了对应的 Windows OCR 语言包。")
         binding["conversation_title"] = label
     save(path, binding)
     print("已绑定 WorkBuddy 会话")
@@ -334,11 +395,6 @@ def dispatcher(root, state, account, load, save, *, retry=False, selected=None, 
                 receipt["status"] = "expired"
                 save(delivery_file, entries)
                 next_notice = 0
-        if eligible is not None:
-            current = eligible()
-            ready = [path for path in ready if path.stem in current]
-        if not ready:
-            return
         active = next((path for path in ready if path.stem in entries
                        and entries[path.stem].get("status") != "expired"), None)
         if active and not retry:
@@ -347,8 +403,14 @@ def dispatcher(root, state, account, load, save, *, retry=False, selected=None, 
                 task_path = root / "logs" / "workbuddy" / (active.stem + ".jsonl")
                 with task_log.task_log(task_path, active.stem, item["attempt"]):
                     task_log.write("workbuddy_receipt", ok=False, diagnostic="draft_pending_or_delivery_uncertain")
+                remaining = max(0, int(item["submitted_at"] + timeout - time.time()))
+                print(f"[workbuddy] 等待任务 {active.stem} 的草稿，剩余约 {remaining} 秒。"
+                      "为避免重复投递，后续任务暂时排队。", flush=True)
                 next_notice = time.monotonic() + 60
             return
+        if eligible is not None:
+            current = eligible()
+            ready = [path for path in ready if path.stem in current]
         ready = [path for path in ready if (selected is None or path.stem in selected)
                  and (entries.get(path.stem, {}).get("status") != "expired"
                       or (retry and selected is not None))]
@@ -367,19 +429,29 @@ def dispatcher(root, state, account, load, save, *, retry=False, selected=None, 
                     event.update(waiting="binding_required")
                     next_notice = time.monotonic() + 30
                     raise CloudError("准备好 WorkBuddy 长期任务规范后，请用菜单 9 绑定会话")
+                level = windows_integrity.current()
+                if level is not None and level < windows_integrity.MEDIUM:
+                    event.update(waiting="workbuddy_low_integrity")
+                    next_notice = time.monotonic() + 30
+                    raise CloudError("Python 处于 Windows 低完整性，无法投递。请用更新后的批处理从普通桌面启动。")
                 adapter = desktop_adapter(root)
                 proof = {}
 
                 def bound():
                     return find_bound(adapter, binding, proof)
 
-                if not bound():
-                    next_notice = time.monotonic() + 30
-                    if binding["title"].casefold() in APP_TITLES and not binding.get("conversation_title"):
-                        event.update(waiting="conversation_name_required")
+                window = bound()
+                if not window:
+                    next_notice = time.monotonic() + 10
+                    reason = proof.get("reason", "bound_window_unavailable")
+                    event.update(waiting=reason, retry_seconds=10, retry_at=int(time.time()) + 10)
+                    if reason == "conversation_name_required":
                         raise CloudError("旧绑定已失效。请打开置顶会话，用菜单 9 录入会话名称。")
-                    event.update(waiting="bound_window_unavailable")
-                    raise CloudError("请打开 WorkBuddy 中已绑定的专用会话，并将窗口还原。")
+                    if reason in {"bound_window_unavailable", "workbuddy_waiting_foreground"}:
+                        raise CloudError("等待 WorkBuddy 已绑定的专用会话到前台；程序不会抢占窗口。")
+                    if reason == "workbuddy_window_minimized":
+                        raise CloudError("WorkBuddy 窗口仍处于最小化，请从任务栏还原专用会话。")
+                    raise CloudError(f"WorkBuddy 会话未通过校验（{reason}），未投递。")
 
                 previous_receipt = entries.get(path.stem)
 
@@ -387,11 +459,15 @@ def dispatcher(root, state, account, load, save, *, retry=False, selected=None, 
                     entries[path.stem] = {"status": "sending", "attempt": attempt, "submitted_at": time.time()}
                     save(delivery_file, entries)
 
-                ai_layout = Path(binding["exe"]).name.casefold() == "workbuddyai.exe"
                 ok, detail = adapter.send_message(task_message(path), wait=30, bound=bound,
-                                                  ai_layout=ai_layout, before_submit=before_submit)
+                                                  ai_layout=True, before_submit=before_submit)
+                if ok is None:
+                    event.update(diagnostic="workbuddy_submit_unconfirmed", detail=detail)
+                    next_notice = time.monotonic() + 30
+                    raise CloudError(detail)
                 if not ok:
-                    event.update(diagnostic="workbuddy_not_submitted", detail=detail)
+                    event.update(diagnostic=proof.get("reason", "workbuddy_not_submitted"), detail=detail,
+                                 retry_seconds=30, retry_at=int(time.time()) + 30)
                     next_notice = time.monotonic() + 30
                     # The adapter returned before pressing Enter. Keep any older receipt during explicit retries.
                     if previous_receipt is not None:

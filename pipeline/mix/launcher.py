@@ -30,6 +30,8 @@ D. 每 10 秒扫描、答题并回传，仅运行 DeepSeek Harness 和 Codex
 I. 持续监测并启用生图（按线路设置）
 S. 持续监测并启用主屏截屏回传
 L. 查看近期失败和任务日志
+J. 按任务号查看本地诊断
+T. 快速离线自检
 R. 按本地任务号恢复
 """
 COMMON_ACTIONS = {
@@ -48,6 +50,7 @@ ACTIONS = {
     "I": (*WATCH, IMAGE),
     "S": (*WATCH, SCREENSHOT),
     "L": ("--recent-failures",),
+    "T": ("--local-test", "fast"),
     "R": ("--recover", "--upload"),
 }
 
@@ -69,14 +72,16 @@ WORKBUDDY_MENU = """
 6. 每 10 秒扫描、投递并回传
 9. 绑定 WorkBuddy 专用会话
 L. 查看近期失败和任务日志
+J. 按任务号查看本地诊断
+T. 快速离线自检
 R. 恢复 WorkBuddy 任务
 """
 MENUS = {
-    "mix": ("云笔记答题混合版", MENU, "1-8/D/I/S/L/R", ACTIONS),
+    "mix": ("云笔记答题混合版", MENU, "1-8/D/I/S/L/J/T/R", ACTIONS),
     "workbuddy": (
-        "云笔记答题 - WorkBuddy", WORKBUDDY_MENU, "1-6/9/L/R",
+        "云笔记答题 - WorkBuddy", WORKBUDDY_MENU, "1-6/9/L/J/T/R",
         {**COMMON_ACTIONS, "9": ("--workbuddy-bind",),
-         "L": ("--recent-failures",), "R": ("--recover", "--upload")},
+         "L": ("--recent-failures",), "T": ("--local-test", "fast"), "R": ("--recover", "--upload")},
     ),
     "codex": (
         "云笔记答题 - Codex", "\n读取云笔记根目录的 Codex 文件夹。" + COMMON_MENU
@@ -124,6 +129,9 @@ def run(python, route, arguments):
     # The child owns Ctrl+C and renderer cleanup while it is running.
     handler = signal.signal(signal.SIGINT, lambda *_: None)
     try:
+        if arguments and arguments[0] in ("--local-test", "--task-info"):
+            return subprocess.run([str(python), "-B", str(ROOT / "maintenance.py"), *arguments],
+                                  cwd=ROOT).returncode
         route_flags = ("--route", route)
         flags = (*arguments, *route_flags) if route == "workbuddy" else (*route_flags, *arguments)
         return subprocess.run([str(python), "-B", str(ROOT / "pipeline.py"), *flags], cwd=ROOT).returncode
@@ -150,10 +158,13 @@ def main(arguments, default_route="mix"):
     title, menu, choices, actions = MENUS[default_route]
     try:
         if arguments:
+            if arguments[0] in ("--local-test", "--task-info"):
+                python = bootstrap.offline_python() if arguments[0] == "--local-test" else sys.executable
+                return run(python, default_route, arguments)
             if arguments[0].lower() in ("--help", "/help", "-h"):
                 if default_route in HELP:
                     print(HELP[default_route], flush=True)
-                return run(sys.executable, default_route, ("--help",))
+                return run(bootstrap.offline_python(), default_route, ("--help",))
             return run(prepare(), default_route, arguments)
         if sys.stdin.isatty():
             import ctypes
@@ -164,8 +175,17 @@ def main(arguments, default_route="mix"):
                 print("首次使用请选择 5，配置云笔记账号。" if default_route == "workbuddy"
                       else "首次使用请选择 5，配置云笔记账号和答题线路。")
             print(menu, end="")
-            keys = (*actions, "7") if default_route == "mix" else actions
+            keys = (*actions, "7", "J") if default_route == "mix" else (
+                (*actions, "J") if default_route == "workbuddy" else actions)
             key = read_choice(f"请选择 [{choices}]：", keys)
+            if key == "J":
+                task = input("本地任务号（留空取消）：").strip()
+                if task:
+                    run(sys.executable, default_route, ("--task-info", task))
+                continue
+            if key == "T":
+                run(bootstrap.offline_python(), default_route, actions[key])
+                continue
             route = "dual" if default_route == "mix" and key in ("6", "D") else default_route
             if key == "7" and default_route == "mix":
                 action = list(WATCH)

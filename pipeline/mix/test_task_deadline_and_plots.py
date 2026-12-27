@@ -121,10 +121,11 @@ class TaskStateTests(unittest.TestCase):
         self.assertEqual((row["status"], row["error"], row["retry_at"]), ("等待重试", "CloudError", 1890000000))
 
     def test_workbuddy_uses_summary_for_numbered_and_unnumbered_uploads(self):
+        summary = '利用速度时间图像分段计算位移并解释负位移的物理含义与方向'
         cases = (
-            ('04.1 原题', '04.1 答·计算位移', False, False),
-            ('电场线', '电场线 计算位移', False, False),
-            ('运动图像', '运动图像 计算位移', True, False),
+            ('04.1 原题', '04.1 答·' + summary, False, False),
+            ('电场线', '电场线 ' + summary, False, False),
+            ('运动图像', '运动图像 ' + summary, True, False),
             ('已有结果', None, True, True),
         )
         for i, (title, expected, locked, exists) in enumerate(cases):
@@ -136,7 +137,7 @@ class TaskStateTests(unittest.TestCase):
                 html = self.root / 'output' / 'workbuddy' / (task + '.html')
                 draft.parent.mkdir(parents=True, exist_ok=True)
                 html.parent.mkdir(parents=True, exist_ok=True)
-                draft.write_text('<!-- summary: 计算位移 -->\n# 速度图', encoding='utf-8')
+                draft.write_text(f'<!-- summary: {summary} -->\n# 速度图', encoding='utf-8')
                 html.write_text('fixture', encoding='utf-8')
                 pipeline.save(self.book, {key: dict(answer=fid, title=old_title, title_locked=locked, created=1)})
                 notes = [directory('workbuddy'), note(source, title)]

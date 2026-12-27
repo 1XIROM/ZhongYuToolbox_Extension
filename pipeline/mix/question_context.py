@@ -48,7 +48,12 @@ def without_ellipsis(text):
     return re.sub(r"(?:…+|\.{3,})[ \t]*$", "", text.rstrip()).rstrip()
 
 
-def result_title(title, draft, *, distinguish=False):
+def bounded_overview(summary, limit):
+    cleaned = without_ellipsis(summary)
+    return without_ellipsis(cleaned[:limit]) or "题目解析"
+
+
+def result_title(title, draft, *, distinguish=False, preserve_overview=False):
     title = without_ellipsis(title)
     summary = overview(draft)
     match = NUMBER.match(title) if number(title) else None
@@ -59,9 +64,9 @@ def result_title(title, draft, *, distinguish=False):
     if distinguish and match:
         # Keep the method or distinguishing keyword at the front of the short list title.
         summary = re.sub(r"^(?:答[·：: ]+|(?:题目|习题)(?:解析)?[：: ·]+)", "", summary).strip() or "题目解析"
-        summary = without_ellipsis(without_ellipsis(summary)[:14]) or "题目解析"
+        summary = bounded_overview(summary, None if preserve_overview else 14)
         return f"{match[1]} 答·{summary}"
-    summary = without_ellipsis(without_ellipsis(summary)[:24]) or "题目解析"
+    summary = bounded_overview(summary, None if preserve_overview else 24)
     return f"{match[1] if match else title} {summary}".strip()
 
 

@@ -207,6 +207,27 @@ def owns_screen_point(hwnd, x, y):
     return bool(hit and (hit == hwnd or u.GetAncestor(hit, 2) == hwnd))
 
 
+def grab_foreground(hwnd):
+    """Capture only the visible, foreground HWND. Never activate or move it."""
+    from PIL import ImageGrab
+
+    def rect():
+        bounds = wt.RECT()
+        if (u.GetForegroundWindow() != hwnd or u.IsIconic(hwnd)
+                or not u.GetWindowRect(hwnd, ctypes.byref(bounds))):
+            return None
+        return bounds.left, bounds.top, bounds.right, bounds.bottom
+
+    before = rect()
+    if not before or before[2] - before[0] < 200 or before[3] - before[1] < 200:
+        return None, before
+    try:
+        image = ImageGrab.grab(bbox=before, all_screens=True)
+    except OSError:
+        return None, before
+    return (image if rect() == before else None), before
+
+
 # ---------- 找窗口 ----------
 def find_window(title_part="WorkBuddy", *, exact=False, owner=None):
     found = []
@@ -540,7 +561,7 @@ def _describe_failure(hwnd):
         _LAST_REASON = f"诊断异常 {type(e).__name__}: {e}"
 
 
-def find_input_box(hwnd, tries=3, *, ai_layout=False):
+def find_input_box(hwnd, tries=3, *, ai_layout=False, foreground_only=False):
     """定位输入框，并保证结果落在「此刻」的窗口矩形内。
 
     窗口还原后应用可能自己再调一次大小（实测从 2100x1350 变回 1400x900），
@@ -550,7 +571,7 @@ def find_input_box(hwnd, tries=3, *, ai_layout=False):
     global _LAST_REASON
     for i in range(tries):
         _LAST_REASON = ""
-        box = _find_input_box_once(hwnd, ai_layout=ai_layout)
+        box = _find_input_box_once(hwnd, ai_layout=ai_layout, foreground_only=foreground_only)
         if not box:
             if not _LAST_REASON:
                 _describe_failure(hwnd)
@@ -566,7 +587,7 @@ def find_input_box(hwnd, tries=3, *, ai_layout=False):
     return None
 
 
-def _find_input_box_once(hwnd, *, ai_layout=False):
+def _find_input_box_once(hwnd, *, ai_layout=False, foreground_only=False):
     """按窗口比例取候选区，用"最长同色连续段"定位输入框。返回 (left, top, right, bottom) 物理坐标，或 None。
 
     为什么不用"该行出现最多的颜色当背景"：深色主题下输入框与侧边栏同色，
@@ -575,6 +596,15 @@ def _find_input_box_once(hwnd, *, ai_layout=False):
     from PIL import ImageGrab
 
     global _LAST_REASON
+    if foreground_only:
+        screen, rect = grab_foreground(hwnd)
+        if screen is None:
+            _LAST_REASON = "无法取得前台窗口画面"
+            return None
+        box = input_box_from_image(screen, rect, ai_layout=ai_layout)
+        if not box:
+            _LAST_REASON = "前台画面未识别到输入框"
+        return box
     img, rect = grab_window(hwnd)
     if img is not None:
         box = input_box_from_image(img, rect, ai_layout=ai_layout)
@@ -674,12 +704,49 @@ def input_box_from_image(img, rect, *, ai_layout=False):
 
 
 def click(x, y):
-    u.SetCursorPos(int(x), int(y))
+    if not u.SetCursorPos(int(x), int(y)):
+        return False
+    point = wt.POINT()
+    if not u.GetCursorPos(ctypes.byref(point)) or (point.x, point.y) != (int(x), int(y)):
+        return False
     time.sleep(0.08)
     u.mouse_event(0x0002, 0, 0, 0, 0)
     time.sleep(0.05)
     u.mouse_event(0x0004, 0, 0, 0, 0)
     time.sleep(0.35)
+    return True
+
+
+def composer_frame(hwnd, box):
+    """Observe the text area, excluding the moving footer controls."""
+    image, rect = grab_foreground(hwnd)
+    if image is None:
+        return None
+    left, top, right, bottom = box
+    area = (left + 14 - rect[0], top + 8 - rect[1],
+            right - 14 - rect[0], top + (bottom - top) // 2 - rect[1])
+    if not (0 <= area[0] < area[2] <= image.width and 0 <= area[1] < area[3] <= image.height):
+        return None
+    return image.crop(area).convert("L")
+
+
+def composer_changed(before, after):
+    from PIL import ImageChops
+
+    if before is None or after is None or before.size != after.size:
+        return False
+    # A blinking caret alone should not be mistaken for pasted text.
+    return sum(ImageChops.difference(before, after).histogram()[32:]) >= 50
+
+
+def composer_reset(empty, pasted, current):
+    from PIL import ImageChops
+
+    if current is None or current.size != empty.size or pasted.size != empty.size:
+        return False
+    def difference(frame):
+        return sum(ImageChops.difference(empty, frame).histogram()[32:])
+    return difference(current) < difference(pasted) * 0.25
 
 
 def key(vk, down=True):
@@ -768,10 +835,13 @@ def send_message(text, dry=False, title_part="WorkBuddy", wait=180, exe=None, *,
         current = bound()
         return current is not None and current[0] == hwnd
 
-    if not activate(hwnd):
+    if bound is not None and (u.GetForegroundWindow() != hwnd or u.IsIconic(hwnd)):
+        return False, "等待已绑定的 WorkBuddy 会话到前台"
+    if bound is None and not activate(hwnd):
         return False, "窗口无法前置（可能被系统拒绝或有全屏程序在前台）"
-    _clear_topmost(hwnd)                # 别让它一直压在别的窗口上
-    _force_redraw(hwnd)                 # 长时间最小化后可能还是旧帧/黑屏
+    if bound is None:
+        _clear_topmost(hwnd)
+        _force_redraw(hwnd)
 
     # 等输入框出现。**AI 正在生成回答时，界面底部没有输入框**（那块位置被
     # 停止按钮和进度占据），这时定位必然失败——早期把这种情况报成「界面
@@ -786,37 +856,38 @@ def send_message(text, dry=False, title_part="WorkBuddy", wait=180, exe=None, *,
         time.sleep(0.6 if n == 1 else 1.6)
         if not still_bound():
             return False, "WorkBuddy 会话已变化"
-        box = find_input_box(hwnd, ai_layout=ai_layout)
+        box = find_input_box(hwnd, ai_layout=ai_layout, foreground_only=bound is not None)
         if box:
             break
-        if u.IsIconic(hwnd):
+        if bound is None and u.IsIconic(hwnd):
             # 只有被最小化才还原。前台被别人占了就不管——等待期间反复抢
             # 焦点会让人没法用电脑，表现就像这个窗口一直置顶赖着不走。
             activate(hwnd)
             _clear_topmost(hwnd)
-        if n % 2 == 0:                  # 每两轮抖一次，太频繁会一直在抖
+        if bound is None and n % 2 == 0:
             _nudge_repaint(hwnd)
             _force_redraw(hwnd)
         waited = int(time.time() - t_start)
         if n % 5 == 0:
             log(f"还没出现输入框，已等 {waited}s｜{_LAST_REASON}")
     if not box:
-        return False, (f"等了 {wait}s 仍没有输入框：对话一直在生成，"
-                       f"或窗口被完全遮挡 / 界面已变")
+        return False, f"等了 {wait}s 仍没有输入框：{_LAST_REASON or '窗口界面未就绪'}"
     left, top, right, bottom = box
 
     # 点之前再确认一次前台：设置里粘贴、回车都是发给当前前台窗口的，
     # 一旦中途被别的窗口抢走，Delete 和 Ctrl+V 就会落进别人的输入框。
     if not still_bound() or (u.GetForegroundWindow() != hwnd and (bound is not None or not activate(hwnd))):
         return False, "发送前窗口失去前台，已放弃（没有键入任何按键）"
-    _clear_topmost(hwnd)
+    if bound is None:
+        _clear_topmost(hwnd)
 
     # 点进文字区：横向取中间偏左，纵向取上部（避开底部按钮行）
     tx = int(left + (right - left) * 0.45)
     ty = int(top + (bottom - top) * 0.30)
-    if ai_layout and not owns_screen_point(hwnd, tx, ty):
+    if (ai_layout or bound is not None) and not owns_screen_point(hwnd, tx, ty):
         return False, "WorkBuddy AI input point is covered by another window"
-    click(tx, ty)
+    if not click(tx, ty):
+        return False, "无法移动鼠标至 WorkBuddy 输入框；请检查启动进程的桌面权限"
 
     if bound is not None and (u.GetForegroundWindow() != hwnd or not still_bound()):
         return False, "WorkBuddy 会话已变化"
@@ -835,8 +906,14 @@ def send_message(text, dry=False, title_part="WorkBuddy", wait=180, exe=None, *,
     if bound is not None and (u.GetForegroundWindow() != hwnd or not still_bound()
                               or u.GetClipboardSequenceNumber() != clipboard_sequence):
         return False, "WorkBuddy focus or clipboard changed before pasting"
+    empty = composer_frame(hwnd, box) if bound is not None else None
+    if bound is not None and (empty is None or u.GetForegroundWindow() != hwnd):
+        return False, "无法核验输入框状态，未粘贴或提交"
     combo(0x11, 0x56)          # Ctrl+V
     time.sleep(0.6)
+    pasted = composer_frame(hwnd, box) if bound is not None else None
+    if bound is not None and not composer_changed(empty, pasted):
+        return False, "未确认提示词已粘贴到输入框，未按回车"
 
     if dry:
         return True, f"已粘贴但未发送（输入框 {left},{top}~{right},{bottom}；点击点 {tx},{ty}）"
@@ -849,7 +926,19 @@ def send_message(text, dry=False, title_part="WorkBuddy", wait=180, exe=None, *,
             return False, "WorkBuddy focus changed before submission"
     key(0x0D); key(0x0D, False)   # Enter
     time.sleep(0.5)
-    _clear_topmost(hwnd)          # 发完再摘一次，别让它压着别的窗口
+    if bound is not None:
+        # Enter may be consumed by an IME or insert a newline. Once pressed,
+        # preserve the receipt even if confirmation fails, to prevent duplicates.
+        for _ in range(8):
+            if u.GetForegroundWindow() != hwnd:
+                break
+            current = composer_frame(hwnd, box)
+            if composer_reset(empty, pasted, current) and still_bound():
+                return True, "已发送，输入框已清空"
+            time.sleep(0.25)
+        return None, "已按回车，未确认输入框清空；请检查置顶会话，暂不重复投递"
+    if bound is None:
+        _clear_topmost(hwnd)
     return True, f"已发送（输入框 {left},{top}~{right},{bottom}；点击点 {tx},{ty}）"
 
 

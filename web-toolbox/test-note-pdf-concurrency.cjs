@@ -78,7 +78,7 @@ test('R02/B04 manual and automatic PDF upload share a lock and keep a per-call f
     const context=vm.createContext({console,setTimeout,clearTimeout,URL,window:{API_BASE_URL:"https://school.invalid"},document:{addEventListener(){},getElementById:id=>elements[id]},
         localStorage:{getItem:()=> 'token'},swal(){}});
     vm.runInContext(script('pdf-upload.js'),context);
-    const conversions=[]; const saved=[]; const wait=deferred();
+    const conversions=[]; const saved=[]; const wait=deferred(); let savedResources=[];
     const page = { blob: new Blob(["webp"], {type:"image/webp"}), pngBlob: new Blob(["png"], {type:"image/png"}) };
     Object.assign(context,{isTokenValid:()=>true, getUserId:async()=> 'fake-user',
         loadTemplateFiles:async()=>({'page_router.bin':page.blob}),
@@ -86,8 +86,13 @@ test('R02/B04 manual and automatic PDF upload share a lock and keep a per-call f
         patchTemplatesForPage:async()=>new Proxy({}, {get:()=>page.blob}),
         blobToMd5:async()=>"fixture",
         convertPdfToImages:async (file,onProgress,auto,rotation)=>{conversions.push({file,auto,rotation});return wait.promise;},
-        uploadToOss:async()=> 'https://storage.invalid/fixture', saveResourceList:async()=>{},
+        uploadToOss:async()=> 'https://storage.invalid/fixture',
+        saveResourceList:async(userId,rows)=>{savedResources=rows;},
         saveNote:async(user,id,title)=>{saved.push({id,title});}, updatePdfProgress(){}});
+    context.fetchViaProxy=async()=>page.blob;
+    context.window.aesEncrypt=value=>value;
+    context.window.aesDecrypt=value=>value;
+    context.fetch=async()=>({ok:true,json:async()=>({code:0,data:JSON.stringify({resourceList:savedResources})})});
     vm.runInContext("currentPdfFile={name:'manual.pdf'}; pdfSelectionReady=true; pdfRotState={file:currentPdfFile,angles:[90]}",context);
     const manual = context.uploadPdfAsNote();
     await new Promise(resolve=>setImmediate(resolve));

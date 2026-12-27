@@ -52,4 +52,5 @@ config.api.json
 # 混合版绘图/渲染的本地中间产物与临时文件
 /pipeline/mix/.state/
 /pipeline/mix/tmp/
+/pipeline/mix/tmp*/
 /pipeline/mix/tmp*.dat

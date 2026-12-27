@@ -2,3 +2,4 @@ pycryptodome
 Pillow
 PyMuPDF
 tomli; python_version < "3.11"
+hofmann==0.21.1; python_version >= "3.11"

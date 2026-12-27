@@ -20,6 +20,20 @@ from cloudnotes import CloudError
 
 
 class MixedRuntimeTests(unittest.TestCase):
+    def test_workbuddy_updated_versioned_executable_is_owned_by_launcher(self):
+        install = Path("E:/Program Files/WorkBuddy")
+        launcher = install / "WorkBuddy.exe"
+        current = install / "versions/5.13.2/WorkBuddy-app.exe"
+        older = install / "versions/5.12.3/WorkBuddyAI-app.exe"
+        unrelated = install / "RepairApp.exe"
+        outside = Path("E:/Other/versions/5.13.2/WorkBuddy-app.exe")
+
+        self.assertTrue(workbuddy.matches_window_executable(current, launcher))
+        self.assertTrue(workbuddy.matches_window_executable(older, launcher))
+        self.assertTrue(workbuddy.matches_window_executable(launcher, launcher))
+        self.assertFalse(workbuddy.matches_window_executable(unrelated, launcher))
+        self.assertFalse(workbuddy.matches_window_executable(outside, launcher))
+
     def test_keys_are_independent_and_overlay_contains_only_environment_reference(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
@@ -135,10 +149,8 @@ class MixedRuntimeTests(unittest.TestCase):
             self.assertEqual(message.splitlines(), [
                 '检测到新笔记素材："当前题目"',
                 f'素材目录：{root / "input" / "workbuddy" / task}',
-                "本轮图片：无。先读原生正文，再逐张查看本轮清单中的图片。",
-            "平面几何、圆锥曲线和以图像关系为核心的题默认按 memory 的绘图规范配图。",
-                f"草稿路径：{draft}（草稿写完后从同目录临时文件改名，不自行上传）。",
-                "正常作答时，数学和物理算式逐式独占一行；每个题块的补充理解写「### 本题思路」。",
+                "本轮图片：无",
+                f"草稿路径：{draft}",
             ])
 
     def test_workbuddy_legacy_queue_dispatch_omits_standing_rules(self):
@@ -173,6 +185,7 @@ class MixedRuntimeTests(unittest.TestCase):
             pipeline.save(state / "acct-workbuddy.json", {"exe": "stub", "title": "stub"})
             with patch.object(workbuddy, "desktop_adapter") as adapter, patch.object(workbuddy, "find_bound") as bound:
                 bound.return_value = None
+                adapter.return_value.launch_workbuddy.return_value = (False, "no matching window")
                 with self.assertRaises(CloudError):
                     workbuddy.dispatcher(root, state, "acct", pipeline.load, pipeline.save)()
                 adapter.return_value.send_message.assert_not_called()
@@ -187,6 +200,32 @@ class MixedRuntimeTests(unittest.TestCase):
                 workbuddy.dispatcher(root, state, "acct", pipeline.load, pipeline.save)()
                 self.assertEqual(adapter.return_value.send_message.call_count, 2)
                 self.assertEqual(adapter.return_value.send_message.call_args.args[0], "second")
+
+    def test_workbuddy_waits_for_bound_conversation_without_waking_launcher(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            state = root / "state"
+            queue = state / "workbuddy-ready" / "acct"
+            queue.mkdir(parents=True)
+            task = "c" * 20
+            (queue / f"{task}.md").write_text("task", encoding="utf-8")
+            pipeline.save(state / "acct-workbuddy.json", {
+                "exe": "E:/Program Files/WorkBuddy/WorkBuddy.exe",
+                "title": "WorkBuddy",
+                "conversation_title": "云笔记哨兵",
+            })
+            window = (43, "WorkBuddy", None)
+            with (patch.object(workbuddy, "desktop_adapter") as adapter,
+                  patch.object(workbuddy, "find_bound", side_effect=[None, window]) as bound):
+                adapter.return_value.launch_workbuddy.return_value = (True, "restored")
+                adapter.return_value.send_message.return_value = (True, "submitted")
+                with self.assertRaises(CloudError):
+                    workbuddy.dispatcher(root, state, "acct", pipeline.load, pipeline.save)()
+                adapter.return_value.send_message.assert_not_called()
+                workbuddy.dispatcher(root, state, "acct", pipeline.load, pipeline.save)()
+                adapter.return_value.launch_workbuddy.assert_not_called()
+                self.assertEqual(bound.call_count, 2)
+                adapter.return_value.send_message.assert_called_once()
 
     def test_workbuddy_expiry_survives_restart_and_releases_next_task(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -313,6 +352,7 @@ class MixedRuntimeTests(unittest.TestCase):
               patch.object(pipeline, "watch", return_value=130) as watch,
               patch.object(launcher.sys.stdin, "isatty", return_value=False),
               patch.object(launcher, "read_choice", return_value="6"),
+                patch.object(pipeline.model_config, "configured_routes", return_value=({}, [])),
               patch.object(launcher, "prepare", return_value="python"),
               patch.object(launcher, "run", side_effect=lambda _python, route, options:
                            pipeline.main(["--route", route, *options]))):

@@ -89,7 +89,8 @@ function buildStatus(root, now = Date.now(), limit = 200) {
                 if (typeof result?.answer === 'string') linkedImages.add(result.answer.slice(1, 17));
             }
             byTask.set(`${entry.route}:${id}`, {
-                id, route: entry.route, title: String(entry.title || id).replace(/[\r\n\u0000-\u001f]/g, ' ').slice(0, 100),
+                id, route: entry.route, title: String(entry.title || id).replace(/[\r\n\u0000-\u001f]/g, ' ')
+                    .slice(0, entry.route === 'workbuddy' ? undefined : 100),
                 uploaded: entry.uploaded === true || imageUploaded, timedOut: entry.timed_out, created: Number(entry.created) || 0,
                 ...(customRoute(entry.route) ? { routeName: safeLabel(entry.route_name),
                     client: entry.route_client === 'codex' ? 'Codex' : entry.route_client === 'deepseek' ? 'DeepSeek Harness' : '',

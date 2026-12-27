@@ -2,11 +2,14 @@
 api_key = ""
 base_url = "" # Responses API base URL
 model = ""
+# reasoning_effort = "high" # 可选：minimal、low、medium、high、xhigh
+# web_search = "live" # 可选：disabled、cached、live
 
 [deepseek]
 api_key = ""
 base_url = "" # OpenAI-compatible Chat Completions base URL
 model = ""
+# reasoning_effort = "high" # 仅 Harness 模式；可用等级取决于模型和服务商
 
 # 复制到 model-keys.local.toml 后，按需要填入实际服务商的模型 ID，再启用。
 # 每段对应一个云笔记根目录下的私有文件夹；同一 ID 的任务会复用历史记录。
@@ -18,6 +21,8 @@ model = "gpt-6.2-sol"
 enabled = false
 fa = "off"
 image = "explicit"
+reasoning_effort = "high" # 可选：minimal、low、medium、high、xhigh
+web_search = "live" # 仅 Codex：disabled、cached、live
 
 [[model_routes]]
 id = "gpt-63-astra"
@@ -27,6 +32,8 @@ model = "gpt-6.3-astra"
 enabled = false
 fa = "off"
 image = "explicit"
+reasoning_effort = "high" # 可选：minimal、low、medium、high、xhigh
+web_search = "cached" # 仅 Codex：disabled、cached、live
 
 [[model_routes]]
 id = "deepseek-flash"
@@ -38,6 +45,7 @@ enabled = false
 # provider = "deepseek-official" # 示例，核对本机 profile 中的名字。
 fa = "off"
 image = "explicit"
+reasoning_effort = "high" # 可选：minimal、low、medium、high、xhigh
 
 [[model_routes]]
 id = "deepseek-v4-pro"
@@ -48,6 +56,7 @@ enabled = false
 # provider = "deepseek-official" # 示例，核对本机 profile 中的名字。
 fa = "off"
 image = "off"
+reasoning_effort = "high" # 可选：minimal、low、medium、high、xhigh
 accept_images = false
 
 # 后续线路：填写该连接实际提供的模型 ID，并补齐连接后启用。
@@ -60,6 +69,7 @@ connection = "claude"
 enabled = false
 fa = "off"
 image = "off"
+reasoning_effort = "high" # Harness/provider 支持时生效
 
 [[model_routes]]
 id = "gemini-helium"
@@ -70,6 +80,7 @@ connection = "gemini"
 enabled = false
 fa = "off"
 image = "off"
+reasoning_effort = "high" # Harness/provider 支持时生效
 
 [connections.claude]
 api_key = ""

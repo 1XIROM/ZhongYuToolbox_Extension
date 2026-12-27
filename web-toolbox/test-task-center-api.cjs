@@ -38,6 +38,17 @@ test('status merges ledgers and event logs, exposes only sanitized summary field
     } finally { fs.rmSync(root, { recursive: true, force: true }); }
 });
 
+test('status preserves the full WorkBuddy result title', () => {
+    const root = temp();
+    const title = '04.1 答·' + '解题概述'.repeat(30);
+    try {
+        write(root, `state/${'a'.repeat(64)}.json`, {
+            src: { route: 'workbuddy', task_id: 'a'.repeat(20), title, uploaded: true }
+        });
+        assert.equal(api.buildStatus(root).tasks[0].title, title);
+    } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});
+
 test('status recognizes a retry deadline and ignores unrelated or credential files', () => {
     const root = temp();
     try {

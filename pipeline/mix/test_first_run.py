@@ -50,6 +50,9 @@ class FirstRunTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td, contextlib.ExitStack() as st:
             state = Path(td)
             st.enter_context(patch.object(pipeline, "STATE", state))
+            # Do not let this host's private model-keys.local.toml change the
+            # isolated first-run fixture's expected folder list.
+            st.enter_context(patch.object(pipeline.model_config, "configured_routes", return_value=({}, [])))
             st.enter_context(self.fake_environment())
             st.enter_context(patch.object(cloudnotes, "request", side_effect=request))
             local = st.enter_context(patch.object(pipeline, "check_local"))
@@ -72,6 +75,8 @@ class FirstRunTests(unittest.TestCase):
             account = state / "account.dpapi"
             account.write_bytes(b"existing settings")
             st.enter_context(patch.object(pipeline, "STATE", state))
+            # Keep host-local model routes from changing this fixture's expected folder list.
+            st.enter_context(patch.object(pipeline.model_config, "configured_routes", return_value=({}, [])))
             st.enter_context(self.fake_environment())
             st.enter_context(patch.object(cloudnotes, "request", side_effect=request))
             st.enter_context(patch.object(pipeline, "check_local"))
@@ -128,3 +133,17 @@ class FirstRunTests(unittest.TestCase):
               patch.object(bootstrap.subprocess, "run") as run):
             self.assertEqual(bootstrap.prepare(Path("fixture")), Path("fixture/.venv/Scripts/python.exe"))
             run.assert_not_called()
+
+    def test_broken_venv_is_recreated_from_the_running_python(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            python = root / ".venv" / "Scripts" / "python.exe"
+            python.parent.mkdir(parents=True)
+            python.write_bytes(b"stale launcher")
+            with (patch.object(bootstrap, "low_integrity_python", return_value=False),
+                  patch.object(bootstrap, "usable", side_effect=[False, True]),
+                  patch.object(bootstrap, "DEPENDENCY_PROBE", "import sys"),
+                  patch.object(bootstrap.subprocess, "run") as run):
+                self.assertEqual(bootstrap.prepare(root), python)
+            run.assert_called_once_with(
+                [bootstrap.sys.executable, "-Im", "venv", str(root / ".venv")], check=True)

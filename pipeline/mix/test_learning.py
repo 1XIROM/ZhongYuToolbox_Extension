@@ -110,7 +110,7 @@ class LearningTests(unittest.TestCase):
                 return []
 
             def answer(args, prompt, *other, **kwargs):
-                self.assertFalse(args.codex_live_search)
+                self.assertEqual(pipeline.codex_search_mode(args), "disabled")
                 self.assertIn("观察", prompt)
                 self.assertIn("比例参数", prompt)
                 return '{"clue":"先看题目中的比值。"}'
@@ -171,8 +171,18 @@ class LearningTests(unittest.TestCase):
                         self.assertEqual(pipeline.cycle(Client(), args, [route], notes=notes), 0)
                     else:
                         message = (codex if route == 'codex' else harness).call_args.args[1]
-                    self.assertIn('黑色手写', message)
-                    self.assertIn('红色手写', message)
+                    if route == 'workbuddy':
+                        self.assertIn('本轮图片：page.png', message)
+                        self.assertNotIn('黑色手写', message)
+                        self.assertNotIn('crystal', message)
+                        memory = (Path(__file__).parent / 'prompts' / 'WorkBuddy-Initial.md').read_text(encoding='utf-8-sig')
+                        self.assertIn('黑色手写', memory)
+                        self.assertIn('红色手写', memory)
+                        self.assertIn('"mode":"check"', memory)
+                        self.assertIn('```crystal', memory)
+                    else:
+                        self.assertIn('黑色手写', message)
+                        self.assertIn('红色手写', message)
                     image.assert_not_called()
                 record = next(iter(pipeline.load(root / 'state' / (account + '.json')).values()))
                 self.assertEqual(record['title'], '66.6 过程检查')

@@ -11,6 +11,8 @@ ROOT = Path(__file__).resolve().parent
 BUILTIN_FOLDERS = ("Codex", "DeepSeek Harness", "WorkBuddy", "截屏", "任务中心")
 ROUTE = re.compile(r"model-[a-z0-9][a-z0-9-]{0,39}")
 HARNESS_PROTOCOLS = {"openai-completions", "openai-responses", "anthropic-messages", "google-generative-ai"}
+REASONING_EFFORTS = {"minimal", "low", "medium", "high", "xhigh"}
+WEB_SEARCH_MODES = {"disabled", "cached", "live"}
 
 
 def document(filename):
@@ -35,6 +37,10 @@ def read(filename, section, *, nested=None):
         if nested is not None:
             values = values[nested]
             fields += ("protocol",)
+        elif section in ("codex", "deepseek"):
+            fields += ("reasoning_effort",)
+            if section == "codex":
+                fields += ("web_search",)
         if not isinstance(values, dict):
             raise ValueError
         for field in fields:
@@ -42,6 +48,14 @@ def read(filename, section, *, nested=None):
                 raise ValueError
         key = values.get("api_key", "").strip()
         if key and not re.fullmatch(r"[!-~]{1,4096}", key):
+            raise ValueError
+        if section == "deepseek" and "web_search" in values:
+            raise CloudError("[deepseek] 不支持 web_search；仅 Codex 可配置网页搜索")
+        effort = values.get("reasoning_effort", "")
+        if effort and effort not in REASONING_EFFORTS:
+            raise ValueError
+        search = values.get("web_search", "")
+        if search and search not in WEB_SEARCH_MODES:
             raise ValueError
     except (KeyError, TypeError, ValueError):
         label = section if nested is None else f"{section}.{nested}"
@@ -64,7 +78,8 @@ def configured_routes():
         try:
             require(isinstance(row, dict), "不是有效的表")
             require(not row.keys() - {"id", "folder", "client", "model", "enabled", "fa", "image",
-                                      "provider", "profile", "connection", "accept_images"}, "包含未知属性")
+                                      "provider", "profile", "connection", "accept_images",
+                                      "reasoning_effort", "web_search"}, "包含未知属性")
             require(type(row.get("enabled", True)) is bool, "enabled 必须为布尔值")
             if not row.get("enabled", True):
                 continue
@@ -84,6 +99,13 @@ def configured_routes():
                     "fa 只能是 off，或对 Harness 使用 tagged")
             require(image in ("off", "explicit", "auto"), "image 只能是 off、explicit 或 auto")
             require(type(row.get("accept_images", True)) is bool, "accept_images 必须为布尔值")
+            effort = row.get("reasoning_effort")
+            require(effort is None or (isinstance(effort, str) and effort in REASONING_EFFORTS),
+                    "reasoning_effort 须为 minimal、low、medium、high 或 xhigh")
+            search = row.get("web_search")
+            require(search is None or (client == "codex" and isinstance(search, str)
+                                       and search in WEB_SEARCH_MODES),
+                    "web_search 只用于 Codex，值须为 disabled、cached 或 live")
             for field in ("provider", "profile", "connection"):
                 value = row.get(field, "")
                 require(isinstance(value, str) and (not value or re.fullmatch(r"[A-Za-z0-9_-]{1,80}", value)),

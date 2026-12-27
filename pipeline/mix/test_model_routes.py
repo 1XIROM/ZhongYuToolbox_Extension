@@ -127,6 +127,100 @@ enabled=false
         self.assertEqual((routes['model-good']['fa'], routes['model-good']['image']), ('off', 'off'))
         self.assertEqual(model_config.text_config('codex')['model'], 'legacy-model')
 
+    def test_model_specific_reasoning_and_codex_search_settings(self):
+        self.config.write_text('''[[model_routes]]
+id="codex-live"
+folder="Codex live"
+client="codex"
+model="fixture-codex"
+reasoning_effort="xhigh"
+web_search="live"
+[[model_routes]]
+id="harness-high"
+folder="Harness high"
+client="deepseek"
+model="fixture-harness"
+provider="fixture"
+reasoning_effort="high"
+[[model_routes]]
+id="search-on-harness"
+folder="Invalid search"
+client="deepseek"
+model="fixture-harness"
+provider="fixture"
+web_search="live"
+[[model_routes]]
+id="bad-effort"
+folder="Bad effort"
+client="codex"
+model="fixture-codex"
+reasoning_effort="extreme"
+''', encoding='utf8')
+        routes, warnings = model_config.configured_routes()
+        self.assertEqual(set(routes), {'model-codex-live', 'model-harness-high'})
+        self.assertEqual(len(warnings), 2)
+        codex_options = pipeline.route_options(options(model_routes=routes), 'model-codex-live')
+        self.assertEqual(pipeline.codex_search_mode(codex_options), 'live')
+        harness_options = pipeline.route_options(options(model_routes=routes), 'model-harness-high')
+        self.assertEqual(harness_options.ds_model, 'fixture-harness')
+        self.assertEqual(harness_options.model_route['reasoning_effort'], 'high')
+        no_search_route = options(model_route={"client": "codex", "model": "fixture-default"})
+        self.assertIsNone(pipeline.codex_search_mode(no_search_route, builtin={'web_search': 'cached'}))
+
+    def test_reasoning_effort_is_applied_to_client_configuration(self):
+        import json
+        from types import SimpleNamespace
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            settings = options(model_route={'client': 'codex', 'model': 'fixture-codex',
+                                             'reasoning_effort': 'xhigh', 'web_search': 'cached'},
+                               codex_model='fixture-codex', codex_profile=None, codex_oss=False,
+                               codex_live_search=False)
+            destination = root / 'answer.md'
+            seen = {}
+            def codex_worker(command, **kwargs):
+                seen['codex'] = command
+                destination.with_suffix('.last.txt').write_text('answer', encoding='utf8')
+                return SimpleNamespace(stdout=b'{"type":"turn.completed"}\n', returncode=0)
+            with patch.object(pipeline.model_config, 'route_connection', return_value=({}, 'responses')), \
+                 patch.object(pipeline, 'run_metered', side_effect=codex_worker):
+                self.assertEqual(pipeline.run_codex(settings, 'prompt', [], destination, root, {}, lambda: None), 'answer')
+            self.assertIn('model_reasoning_effort=xhigh', seen['codex'])
+            self.assertIn('web_search=cached', seen['codex'])
+            local_patch = pipeline.dsh_local_patch('fixture', 'fixture-dsh', 'https://fixture.invalid/v1',
+                                                   reasoning_effort='high')
+            overlay = json.loads(local_patch.read_text(encoding="utf8"))
+            self.assertEqual(overlay[1]["config"]["reasoningEffort"], "high")
+            self.assertEqual(overlay[0]["config"]["providers"]["fixture"]["models"][0]["reasoningEfforts"], {"high": "high"})
+            plain_patch = pipeline.dsh_model_patch('fixture', 'fixture-dsh', reasoning_effort='medium')
+            self.assertIn("reasoningEffort: 'medium'", plain_patch.read_text(encoding='utf8'))
+            self.assertIn("provider: 'fixture'", plain_patch.read_text(encoding='utf8'))
+            effort_only = pipeline.dsh_model_patch(None, None, reasoning_effort='xhigh')
+            self.assertIn("reasoningEffort: 'xhigh'", effort_only.read_text(encoding='utf8'))
+            self.assertNotIn('provider:', effort_only.read_text(encoding='utf8'))
+
+    def test_builtin_search_setting_and_overrides_are_scoped(self):
+        args = options(model_routes={}, codex_live_search=False, codex_web_search_force=None)
+        self.assertEqual(pipeline.codex_search_mode(args, builtin={"web_search": "cached"}), "cached")
+        args.codex_live_search = True
+        self.assertEqual(pipeline.codex_search_mode(args, builtin={"web_search": "cached"}), "live")
+        args.codex_web_search_force = "disabled"
+        self.assertEqual(pipeline.codex_search_mode(args, builtin={"web_search": "live"}), "disabled")
+        custom = options(model_routes={"model-custom": {"web_search": "live"}}, model_route={"web_search": "live"},
+                         codex_live_search=False, codex_web_search_force=None)
+        self.assertEqual(pipeline.codex_search_mode(custom, builtin={"web_search": "cached"}), "live")
+        custom.model_route = {"web_search": "disabled"}
+        custom.codex_live_search = True
+        self.assertEqual(pipeline.codex_search_mode(custom, builtin={"web_search": "live"}), "disabled")
+        custom.model_route = {"web_search": "live"}
+        custom.codex_web_search_force = "disabled"
+        self.assertEqual(pipeline.codex_search_mode(custom, builtin={"web_search": "live"}), "disabled")
+
+    def test_default_effort_only_harness_patch_is_valid(self):
+        patch = pipeline.dsh_model_patch(None, None, reasoning_effort="xhigh")
+        self.assertIn("reasoningEffort: 'xhigh'", patch.read_text(encoding="utf8"))
+        self.assertNotIn("provider:", patch.read_text(encoding="utf8"))
+
     def test_connection_never_inherits_key_into_separate_provider(self):
         self.config.write_text('''[deepseek]
 api_key="fixture-old-key"

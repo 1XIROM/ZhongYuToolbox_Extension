@@ -224,6 +224,63 @@ async function fetchViaProxy(url, opts) {
     throw (lastErr || new Error('取二进制失败'));
 }
 
+// 上传结束后回读 OSS 对象，确认登记用的 MD5 对应实际存储字节。
+async function verifyUploadedImage(url, blob, pageIndex, label) {
+    var expected = await blobToMd5(blob);
+    var stored = await fetchViaProxy(url, {image: true});
+    var actual = await blobToMd5(stored);
+    if (actual !== expected) {
+        throw new Error('第 ' + (pageIndex + 1) + ' 页' + label + '回读校验失败：云端图片与上传内容不一致');
+    }
+    return expected;
+}
+
+async function readBackResourceList(fileId) {
+    var encrypted = window.aesEncrypt('fileId=' + fileId);
+    var url = typeof getCloudNoteApiPathR === 'function'
+        ? getCloudNoteApiPathR('GetByFileId', encrypted)
+        : window.API_BASE_URL + '/CloudNotes/api/Resources/GetByFileId?' + encrypted;
+    var response = await fetch(url, {
+        method: 'GET',
+        headers: {Authorization: 'Bearer ' + localStorage.getItem('token')},
+        cache: 'no-store'
+    });
+    if (!response.ok) throw new Error('HTTP ' + response.status);
+    var result = await response.json();
+    if (!(result.code === 0 || result.code === '0') || !result.data) {
+        throw new Error('云端资源回读接口返回异常');
+    }
+    var decoded = JSON.parse(window.aesDecrypt(result.data) || '{}');
+    if (!Array.isArray(decoded.resourceList)) throw new Error('云端资源回读结果缺少资源清单');
+    return decoded.resourceList;
+}
+
+async function verifyRegisteredResources(fileId, expected) {
+    var lastError = null;
+    for (var attempt = 0; attempt < 4; attempt++) {
+        try {
+            var actual = await readBackResourceList(fileId);
+            var expectedById = new Map(expected.map(function (row) { return [String(row.id), row]; }));
+            var actualById = new Map(actual.map(function (row) { return [String(row.id), row]; }));
+            var matches = expectedById.size === expected.length && actualById.size === actual.length
+                && expectedById.size === actualById.size;
+            if (matches) {
+                expectedById.forEach(function (row, id) {
+                    var found = actualById.get(id);
+                    if (!found || String(found.md5 || '').toUpperCase() !== String(row.md5 || '').toUpperCase()
+                        || String(found.resourceType) !== String(row.resourceType)) matches = false;
+                });
+            }
+            if (matches) return;
+            lastError = new Error('云端资源清单与上传登记内容不一致');
+        } catch (error) {
+            lastError = error;
+        }
+        if (attempt < 3) await new Promise(function (resolve) { setTimeout(resolve, 300 * (attempt + 1)); });
+    }
+    throw new Error('云端资源登记回读校验失败：' + ((lastError && lastError.message) || '未知错误'));
+}
+
 // ==================== PDF 转图片 ====================
 // 有 pdf.js 就本地渲染：不联网、没有 CORS 问题，file:// 打开也能用；
 // 只有拿不到 pdf.js 时才退回服务端 pdf2img（那条路依赖同源/本地代理取图）。
@@ -1203,6 +1260,16 @@ async function uploadPdfFile(file, noteName, customFileId, angles = []) {
                 '正在上传第 ' + (pageIndex + 1) + '/' + pages.length + ' 页（' + pageUploads.length + ' 个对象）...');
             await uploadMany(pageUploads, userId, customFileId);
 
+            // 只检查将登记为页面图和缩略图的两个图片对象；其它模板二进制不参与页面显示。
+            await verifyUploadedImage(
+                ossBase + '/' + pageHash + '/' + NOTE_PAGE_IMAGE,
+                imgBlob, pageIndex, '页面图片'
+            );
+            await verifyUploadedImage(
+                ossBase + '/' + pageHash + '/' + NOTE_TEMPLATE_UUID + '/screenshot.png',
+                shotBlob, pageIndex, '缩略图'
+            );
+
             // 9 条资源行，与应用版一致：id 是 App 本地路径、ossImageUrl 是 OSS 路径、
             // md5 全部按真实字节算、resourceType 用固定语义（1=模板 bin / 2=缩略图 / 0=页面图）。
             var pageEntries = [
@@ -1242,6 +1309,7 @@ async function uploadPdfFile(file, noteName, customFileId, angles = []) {
         // 步骤5：保存资源
         updatePdfProgress(92, '正在保存资源...');
         await saveResourceList(userId, resourceList);
+        await verifyRegisteredResources(customFileId, resourceList);
 
         // 步骤6：保存笔记
         updatePdfProgress(97, '正在保存笔记...');
