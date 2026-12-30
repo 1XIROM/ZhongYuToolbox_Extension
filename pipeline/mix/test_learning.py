@@ -136,7 +136,7 @@ class LearningTests(unittest.TestCase):
             self.assertNotIn('context', child)
 
     def test_image_only_process_goes_through_restricted_render_for_all_routes(self):
-        reply = '{"mode":"check","first_error":"原式 $x=1$","reason":"没有核对条件","next_step":"先验根"}'
+        reply = learning.CHECK_MARKER + "\n" + "\n".join(f"### {heading}\n原式 $x=1$。" for heading in learning.CHECK_SECTIONS)
         for route in ('codex', 'deepseek', 'workbuddy'):
             with self.subTest(route=route), tempfile.TemporaryDirectory() as tmp:
                 root, account = Path(tmp), pipeline.digest(Client.origin, Client.uid)
@@ -152,7 +152,8 @@ class LearningTests(unittest.TestCase):
                 def render(route, source_dir, prepared, html):
                     html.parent.mkdir(parents=True, exist_ok=True)
                     output = prepared.read_text(encoding='utf-8')
-                    self.assertIn('### 第一处错误的原式', output)
+                    for heading in learning.CHECK_SECTIONS:
+                        self.assertIn('### ' + heading, output)
                     self.assertNotIn('**答案**', output)
                     html.write_text(output, encoding='utf-8')
 
@@ -178,7 +179,7 @@ class LearningTests(unittest.TestCase):
                         memory = (Path(__file__).parent / 'prompts' / 'WorkBuddy-Initial.md').read_text(encoding='utf-8-sig')
                         self.assertIn('黑色手写', memory)
                         self.assertIn('红色手写', memory)
-                        self.assertIn('"mode":"check"', memory)
+                        self.assertIn(learning.CHECK_MARKER, memory)
                         self.assertIn('```crystal', memory)
                     else:
                         self.assertIn('黑色手写', message)

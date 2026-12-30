@@ -13,6 +13,8 @@ FOLDER_NAME = "任务中心"
 ROUTES = {"codex": "Codex", "deepseek": "DeepSeek Harness", "workbuddy": "WorkBuddy",
           "screenshot": "截屏", "task-center": "状态报告"}
 STAGES = {"discover": "发现笔记", "model": "生成答案", "workbuddy_dispatch": "发送给 WorkBuddy",
+          "workbuddy_repair_queued": "等待发送改稿", "workbuddy_repair_dispatch": "发送改稿给 WorkBuddy",
+          "workbuddy_repair_receipt": "等待 WorkBuddy 修订稿", "workbuddy_repair_exhausted": "改稿次数用尽",
           "html_render": "渲染 HTML", "lint": "检查答案", "pdf": "转换 PDF",
           "pdf_queue": "PDF 排队", "cloud_upload": "上传云笔记", "resources_register": "登记图片资源",
           "note_register": "登记笔记", "cloud_readback": "云端回读", "capture": "截屏",

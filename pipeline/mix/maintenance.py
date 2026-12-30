@@ -129,7 +129,8 @@ def local_test(mode):
     sys.path.insert(0, str(ROOT.parent / "tools" / "answer-pipeline" / "src"))
     loader = unittest.TestLoader()
     suite = (loader.discover(str(ROOT)) if mode == "full" else
-             loader.loadTestsFromNames(["test_maintenance", "test_mixed_runtime", "test_learning"]))
+             loader.loadTestsFromNames(["test_maintenance", "test_mixed_runtime", "test_learning",
+                                        "test_rich_learning_workbuddy_repair"]))
     return 0 if unittest.TextTestRunner(verbosity=1).run(suite).wasSuccessful() else 1
 
 

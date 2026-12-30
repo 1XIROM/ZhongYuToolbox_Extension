@@ -35,7 +35,7 @@ class RenderRepairTests(unittest.TestCase):
                   patch.object(pipeline, 'run_harness', return_value='fixed') as harness):
                 pipeline.render_with_repair('deepseek', args, root, draft, root / 'out.html', entry, lambda: None)
             payload = json.loads(harness.call_args.args[1].split('\n\n', 1)[1])
-            self.assertEqual(payload, {'draft': 'original', 'error': diagnostic})
+            self.assertEqual(payload, {'draft': 'original', 'error': pipeline.repair_diagnostic(pipeline.DraftRenderError(diagnostic))})
             self.assertEqual(harness.call_args.kwargs['permission'], 'read-only')
             self.assertEqual(draft.read_text(encoding='utf-8'), 'fixed\n')
             self.assertTrue(entry['render_repair']['validated'])
@@ -52,7 +52,7 @@ class RenderRepairTests(unittest.TestCase):
                   patch.object(pipeline, 'run_codex', return_value=fixed) as codex):
                 pipeline.render_with_repair('codex', argparse.Namespace(), root, draft, output, entry, lambda: None)
             payload = json.loads(codex.call_args.args[1].split('\n\n', 1)[1])
-            self.assertEqual(payload, {'draft': '已收到', 'error': '没有 ## 标题'})
+            self.assertEqual(payload, {'draft': '已收到', 'error': pipeline.repair_diagnostic(pipeline.DraftRenderError('没有 ## 标题'))})
             self.assertEqual(codex.call_args.args[2], [])
             self.assertEqual(render.call_args.args[2], draft.with_suffix('.repair.md'))
             self.assertEqual(draft.read_text(encoding='utf-8'), fixed + '\n')

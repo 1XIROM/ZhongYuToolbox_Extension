@@ -45,6 +45,7 @@ r"""化学画图入口：给答题流水线里的模型一个固定命令，不�
 - 单张不超过 4 MB（渲染器 `_IMG_MAX_BYTES` 的限制）。
 """
 import argparse
+import math
 import os
 import sys
 from pathlib import Path
@@ -295,27 +296,43 @@ def _spec_image(spec, draw_molecule):
     return _add_caption(image, caption[0], fit_width=True) if caption else image
 
 
-def _add_caption(img, caption: str, *, fit_width: bool = False):
+def _caption_image(caption: str, size: int, max_width: int):
+    """Wrap by glyph width, then allocate for the actual ink (including overhangs)."""
     Image, ImageDraw, _ = _pil()
+    font = _font(size)
+    draw = ImageDraw.Draw(Image.new("L", (1, 1)))
+    lines = []
+    for paragraph in caption.strip().splitlines():
+        line = ""
+        for char in paragraph:
+            candidate = line + char
+            left, _, right, _ = draw.textbbox((0, 0), candidate, font=font)
+            if line and right - left > max_width:
+                lines.append(line.rstrip())
+                line = char.lstrip()
+            else:
+                line = candidate
+        lines.append(line)
+    block = "\n".join(lines)
+    style = dict(font=font, spacing=6, align="center")
+    left, top, right, bottom = draw.multiline_textbbox((0, 0), block, **style)
+    x, y = math.floor(left), math.floor(top)
+    label = Image.new("RGBA", (max(1, math.ceil(right) - x), max(1, math.ceil(bottom) - y)))
+    ImageDraw.Draw(label).multiline_text((-x, -y), block, fill=(0, 0, 0, 255), **style)
+    return label
+
+
+def _add_caption(img, caption: str, *, fit_width: bool = False):
+    Image, _, _ = _pil()
     if not caption.strip():
         return img
-    try:
-        font = _font(CAPTION_SIZE)
-    except Exception:
-        return img
-    if fit_width:
-        label = text_image(caption, CAPTION_SIZE)
-        width = max(img.width, label.width + 16)
-        canvas = Image.new("RGBA", (width, img.height + label.height + 16), (255, 255, 255, 255))
-        canvas.alpha_composite(img, ((width - img.width) // 2, 0))
-        canvas.alpha_composite(label, ((width - label.width) // 2, img.height + 8))
-        return canvas
-    bar = 56
-    canvas = Image.new("RGBA", (img.width, img.height + bar), (255, 255, 255, 255))
-    canvas.paste(img, (0, 0), img)
-    draw = ImageDraw.Draw(canvas)
-    draw.text((canvas.width / 2, img.height + bar / 2), caption,
-              fill=(0, 0, 0), font=font, anchor="mm")
+    # Reaction components retain their notation-aware subscripts and superscripts.
+    label = (text_image(caption, CAPTION_SIZE) if fit_width else
+             _caption_image(caption, CAPTION_SIZE, max(img.width - 16, 480)))
+    width = max(img.width, label.width + 16)
+    canvas = Image.new("RGBA", (width, img.height + label.height + 16), (255, 255, 255, 255))
+    canvas.alpha_composite(img, ((width - img.width) // 2, 0))
+    canvas.alpha_composite(label, ((width - label.width) // 2, img.height + 8))
     return canvas
 
 
@@ -376,22 +393,30 @@ def compose_polymer(smiles: str):
 
 def compose_grid(smiles_list, labels, cell=(560, 430), *, draw_molecule=render_mol):
     """同分异构体并列：每个格子一个分子 + 中文名。"""
-    Image, ImageDraw, _ = _pil()
+    Image, _, _ = _pil()
     cols = 2 if len(smiles_list) > 1 else 1
     rows = (len(smiles_list) + cols - 1) // cols
     cw, ch = cell
-    canvas = Image.new("RGBA", (cw * cols, ch * rows), (255, 255, 255, 255))
-    font = _font(24)
+    captions = [_caption_image(label, 24, cw - 32) if label.strip() else None
+                for label in labels[:len(smiles_list)]]
+    picture_height = ch - 50
+    row_heights = [ch] * rows
+    for idx, caption in enumerate(captions):
+        if caption is not None:
+            row = idx // cols
+            row_heights[row] = max(row_heights[row], picture_height + caption.height + 16)
+    row_offsets = [0]
+    for height in row_heights:
+        row_offsets.append(row_offsets[-1] + height)
+    canvas = Image.new("RGBA", (cw * cols, row_offsets[-1]), (255, 255, 255, 255))
     for idx, smiles in enumerate(smiles_list):
         mol = draw_molecule(smiles)
         mol.thumbnail((cw - 60, ch - 70))
-        cx = (idx % cols) * cw + (cw - mol.width) // 2
-        cy = (idx // cols) * ch + (ch - 50 - mol.height) // 2
-        canvas.paste(mol, (cx, cy), mol)
-        if idx < len(labels) and labels[idx].strip():
-            draw = ImageDraw.Draw(canvas)
-            draw.text(((idx % cols) * cw + cw // 2, (idx // cols) * ch + ch - 26),
-                      labels[idx], font=font, fill=(0, 0, 0), anchor="mm")
+        x, y = (idx % cols) * cw, row_offsets[idx // cols]
+        canvas.alpha_composite(mol, (x + (cw - mol.width) // 2, y + (picture_height - mol.height) // 2))
+        caption = captions[idx] if idx < len(captions) else None
+        if caption is not None:
+            canvas.alpha_composite(caption, (x + (cw - caption.width) // 2, y + picture_height + 8))
     return canvas
 
 

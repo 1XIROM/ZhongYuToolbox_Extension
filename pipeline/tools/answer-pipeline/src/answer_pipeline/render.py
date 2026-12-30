@@ -434,6 +434,10 @@ def parse_answers(md_text: str, *, general: bool = False) -> List[dict]:
                 block["opts"].append(line[2:])
                 mode = "opts"
                 continue
+            if mode in ("stem", "opts") and re.match(r"^[A-DＡ-Ｄ][．.、]\s*\S", line):
+                block["opts"].append(line)
+                mode = "opts"
+                continue
             if not general and line.startswith("**答案"):
                 val = _strip_answer_label(line)
                 if val:
@@ -496,6 +500,8 @@ def parse_answers(md_text: str, *, general: bool = False) -> List[dict]:
 
             if mode == "stem":
                 block["stem"].append(line)
+            elif mode == "opts":
+                block["opts"][-1] += " " + line
             elif mode == "ans":
                 block["answer"].append(line)
             elif mode == "why":
@@ -695,7 +701,7 @@ def lint_md(md_text: str, *, general: bool = False) -> tuple:
         if re.match(r"^(\*\*)?(【)?易错点", s):
             warn.append(f"第 {i} 行有「易错点」段落，按最新要求会被丢弃")
         if re.match(r"^[A-DＡ-Ｄ][．.、]", s):
-            warn.append(f"第 {i} 行像选项但没写 `- ` 前缀（`- A．…`），会被并进题干")
+            warn.append(f"第 {i} 行像选项但没写 `- ` 前缀，建议统一写成 `- A．…`")
 
     table = 0
     offset = 0
