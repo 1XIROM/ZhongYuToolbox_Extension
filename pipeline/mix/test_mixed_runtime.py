@@ -140,18 +140,20 @@ class MixedRuntimeTests(unittest.TestCase):
             draft = root / "drafts" / "workbuddy" / f"{task}.md"
             prompts = root / "prompts"
             prompts.mkdir()
-            (prompts / "WorkBuddy.md").write_bytes((pipeline.ROOT / "prompts" / "WorkBuddy.md").read_bytes())
+            for name in ("WorkBuddy.md", "FixedSafety.md", "FixedAttachments.md"):
+                (prompts / name).write_bytes((pipeline.ROOT / "prompts" / name).read_bytes())
             with patch.object(pipeline, "STATE", state), patch.object(pipeline, "ROOT", root):
                 pipeline.make_draft("workbuddy", None, "当前题目", [], draft, {}, None,
                                     account="acct", context="DO_NOT_SEND_HISTORY")
             queued = state / "workbuddy-ready" / "acct" / draft.name
             message = workbuddy.task_message(queued)
-            self.assertEqual(message.splitlines(), [
-                '检测到新笔记素材："当前题目"',
-                f'素材目录：{root / "input" / "workbuddy" / task}',
-                "本轮图片：无",
-                f"草稿路径：{draft}",
-            ])
+            self.assertIn("## 固定安全限制", message)
+            self.assertIn("## 固定附件读取要求", message)
+            self.assertIn('检测到新笔记素材："当前题目"', message)
+            self.assertIn(f'素材目录：{root / "input" / "workbuddy" / task}', message)
+            self.assertIn("本轮图片：无", message)
+            self.assertIn(f"草稿路径：{draft}", message)
+            self.assertNotIn("DO_NOT_SEND_HISTORY", message)
 
     def test_workbuddy_legacy_queue_dispatch_omits_standing_rules(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -166,7 +168,8 @@ class MixedRuntimeTests(unittest.TestCase):
             old_message = task_line + "\n\n排版规则\n\n### JSXGraph 静态二维图\n"
             queued.write_text(old_message, encoding="utf-8")
             pipeline.save(state / "acct-workbuddy.json", {"exe": "stub", "title": "stub"})
-            with (patch.object(workbuddy, "desktop_adapter") as adapter,
+            with (patch.object(workbuddy.windows_integrity, "current", return_value=None),
+                  patch.object(workbuddy, "desktop_adapter") as adapter,
                   patch.object(workbuddy, "find_bound", return_value=(1, "stub", None))):
                 adapter.return_value.send_message.return_value = True, "submitted"
                 workbuddy.dispatcher(root, state, "acct", pipeline.load, pipeline.save)()
@@ -183,7 +186,8 @@ class MixedRuntimeTests(unittest.TestCase):
             (queue / f"{first}.md").write_text("first")
             (queue / f"{second}.md").write_text("second")
             pipeline.save(state / "acct-workbuddy.json", {"exe": "stub", "title": "stub"})
-            with patch.object(workbuddy, "desktop_adapter") as adapter, patch.object(workbuddy, "find_bound") as bound:
+            with (patch.object(workbuddy.windows_integrity, "current", return_value=None),
+                  patch.object(workbuddy, "desktop_adapter") as adapter, patch.object(workbuddy, "find_bound") as bound):
                 bound.return_value = None
                 adapter.return_value.launch_workbuddy.return_value = (False, "no matching window")
                 with self.assertRaises(CloudError):
@@ -215,7 +219,8 @@ class MixedRuntimeTests(unittest.TestCase):
                 "conversation_title": "云笔记哨兵",
             })
             window = (43, "WorkBuddy", None)
-            with (patch.object(workbuddy, "desktop_adapter") as adapter,
+            with (patch.object(workbuddy.windows_integrity, "current", return_value=None),
+                  patch.object(workbuddy, "desktop_adapter") as adapter,
                   patch.object(workbuddy, "find_bound", side_effect=[None, window]) as bound):
                 adapter.return_value.launch_workbuddy.return_value = (True, "restored")
                 adapter.return_value.send_message.return_value = (True, "submitted")
@@ -247,6 +252,7 @@ class MixedRuntimeTests(unittest.TestCase):
                                json.dumps({"stage": "workbuddy_receipt", "event": "start",
                                            "time": "1970-01-01T00:01:40+00:00"}) + "\n", encoding="utf8")
             with (patch.object(pipeline, "ROOT", root), patch.object(pipeline, "STATE", state),
+                  patch.object(workbuddy.windows_integrity, "current", return_value=None),
                   patch.object(workbuddy, "desktop_adapter") as adapter,
                   patch.object(workbuddy, "find_bound", return_value=(1, "stub", None)),
                   patch.object(workbuddy.time, "time", return_value=109) as now,
@@ -296,7 +302,8 @@ class MixedRuntimeTests(unittest.TestCase):
                     self.assertEqual(pipeline.select_recovery("acct"), ("first", "workbuddy", True, False, first))
                 with patch("builtins.input", return_value=second):
                     self.assertEqual(pipeline.select_recovery("acct"), ("second", "workbuddy", False, False, second))
-            with (patch.object(workbuddy, "desktop_adapter") as adapter,
+            with (patch.object(workbuddy.windows_integrity, "current", return_value=None),
+                  patch.object(workbuddy, "desktop_adapter") as adapter,
                   patch.object(workbuddy, "find_bound", return_value=(1, "stub", None))):
                 adapter.return_value.send_message.return_value = True, "submitted"
                 blocked = workbuddy.dispatcher(root, state, "acct", pipeline.load, pipeline.save,

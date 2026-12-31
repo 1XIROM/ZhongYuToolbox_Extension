@@ -69,6 +69,10 @@ class NativeTextTests(unittest.TestCase):
     def test_text_only_prompt_reaches_all_three_routes(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
+            (root / "prompts").mkdir()
+            for name in ("Codex.md", "DeepSeek.md", "Schoolwork.md", "FixedSafety.md", "FixedAttachments.md"):
+                source = Path(pipeline.__file__).parent / "prompts" / name
+                (root / "prompts" / name).write_bytes(source.read_bytes())
             question = "请说明为什么春天的白昼逐渐变长。"
             pipeline.save(root / "resources.json", {
                 "native_text": [{"page": 1, "text": [question]}], "files": [],

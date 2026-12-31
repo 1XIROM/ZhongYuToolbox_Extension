@@ -70,11 +70,14 @@ def result_title(title, draft, *, distinguish=False, preserve_overview=False):
     return f"{match[1] if match else title} {summary}".strip()
 
 
-def context(ledger, source, parent, title):
+def context(ledger, source, parent, title, mode="summary"):
+    if mode == "off":
+        return ""
     group = number(title)
     if not group:
         return ""
-    rows = ((tuple(row["context"]["number"]), row["context"]["text"]) for fid, row in ledger.items()
+    field = "solution" if mode == "solution" else "text"
+    rows = ((tuple(row["context"]["number"]), row["context"].get(field) or row["context"].get("text", "")) for fid, row in ledger.items()
             if row.get("source_id", fid) != source and row.get("context") and row["context"]["folder"] == parent
             and row["context"]["number"][0] == group[0])
     ordered = sorted(rows, key=lambda item: item[0])
@@ -94,5 +97,9 @@ def remember(entry, parent, title, draft):
     detail = "\n".join(line for line in lines[5:] if "$" in line or "故" in line or "结论" in line)
     if detail and detail not in excerpt:
         excerpt = (excerpt + "\n" + detail)[:800]
+    solution_lines = [line for line in lines if (line.startswith("### 步骤") or
+                     line.startswith("### 本题思路") or "故" in line or "结论" in line)]
+    solution = "\n".join(solution_lines)[:1800]
     entry["context"] = {"folder": parent, "number": group,
-                        "text": f"来源笔记 {title[:120]}\n已校验答复：\n{excerpt}"}
+                        "text": f"来源笔记 {title[:120]}\n已校验答复：\n{excerpt}",
+                        "solution": f"来源笔记 {title[:120]}\n前序思路与结论：\n{solution}" if solution else ""}

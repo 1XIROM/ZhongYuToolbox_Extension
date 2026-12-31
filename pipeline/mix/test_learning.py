@@ -127,6 +127,8 @@ class LearningTests(unittest.TestCase):
                 prompts = root / 'prompts'
                 prompts.mkdir()
                 (prompts / 'Schoolwork.md').write_text('【化学题的写法】\n【物理题】', encoding='utf-8')
+                for name in ('FixedSafety.md', 'FixedAttachments.md'):
+                    (prompts / name).write_bytes((Path(__file__).parent / 'prompts' / name).read_bytes())
                 self.assertEqual(pipeline.cycle(Client(), options(note_id=['child'], codex_live_search=True), ['codex'], notes=notes), 0)
                 self.assertEqual(model.call_count, 1)
             ledger = pipeline.load(root / 'state' / (account + '.json'))
@@ -148,6 +150,8 @@ class LearningTests(unittest.TestCase):
                 prompts.mkdir()
                 (prompts / 'Schoolwork.md').write_text('【化学题的写法】\n【物理题】', encoding='utf-8')
                 (prompts / 'WorkBuddy.md').write_bytes((pipeline.ROOT / 'prompts' / 'WorkBuddy.md').read_bytes())
+                for name in ('FixedSafety.md', 'FixedAttachments.md'):
+                    (prompts / name).write_bytes((Path(__file__).parent / 'prompts' / name).read_bytes())
 
                 def render(route, source_dir, prepared, html):
                     html.parent.mkdir(parents=True, exist_ok=True)

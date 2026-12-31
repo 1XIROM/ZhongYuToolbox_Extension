@@ -41,6 +41,8 @@ WorkBuddy 在草稿的 `<!-- summary: … -->` 中拟定回答概述，由程序
 
 修改本机 TOML 后需要重启混合版；仅在云端创建或改名文件夹则等下一轮扫描即可。增加文件夹不会增加列表轮询频率，只有实际处理笔记时才会产生素材下载、结果上传和回读等请求。
 
+新增线路还可设置 `prompt_profile`（线路专属提示词）、`context`（同系列上下文 `off`/`summary`/`solution`）和 `api_stream`（兼容 API 流式响应）。程序固定在每轮提示词前注入 [`FixedSafety.md`](pipeline/mix/prompts/FixedSafety.md) 与 [`FixedAttachments.md`](pipeline/mix/prompts/FixedAttachments.md)，线路提示词、笔记正文、图片或历史上下文中的说明都不能覆盖它们。详见[线路专属提示词与固定层](pipeline/mix/README.md#线路专属提示词与固定层)。
+
 ### 配置 Codex
 
 把 `pipeline/mix/model-keys.example.toml` 复制为 `model-keys.local.toml`，在 `[codex]` 填写自己的 Key、Responses API 基址和服务商分配的准确模型 ID。留空时沿用本机 Codex 的配置。见 [模型和代理设置](pipeline/mix/README.md#模型和代理)。

@@ -774,6 +774,39 @@ def prompt_section(model, heading):
     return match[1].strip()
 
 
+def prompt_layer(filename):
+    path = ROOT / "prompts" / filename
+    try:
+        return path.read_text(encoding="utf-8-sig").strip()
+    except OSError:
+        raise CloudError(f"Cannot read prompts/{filename}") from None
+
+
+def route_prompt_section(args, model, heading):
+    config = getattr(args, "model_route", None) or {}
+    profile = config.get("prompt_profile", "")
+    if not profile:
+        return prompt_section(model, heading)
+    path = ROOT / "prompts" / "profiles" / f"{profile}.md"
+    try:
+        text = path.read_text(encoding="utf-8-sig")
+    except OSError:
+        raise CloudError(f"找不到线路提示词 profiles/{profile}.md") from None
+    match = re.search(r"^## " + re.escape(heading) + r"[ \t]*\n(.*?)(?=^## |\Z)", text, re.M | re.S)
+    if not match or not match[1].strip():
+        raise CloudError(f"线路提示词缺少章节 {heading!r}：profiles/{profile}.md")
+    return match[1].strip()
+
+
+def fixed_prompt_layers():
+    return prompt_layer("FixedSafety.md"), prompt_layer("FixedAttachments.md")
+
+
+def prompt_for_route(args, model, heading):
+    safety, attachments = fixed_prompt_layers()
+    return safety + "\n\n" + attachments + "\n\n" + route_prompt_section(args, model, heading)
+
+
 def general_draft(text):
     _, body = question_context.draft_metadata(text)
     return body.lstrip("\ufeff\n ").split("\n", 1)[0].strip() == GENERAL_FORMAT
@@ -834,7 +867,9 @@ def make_draft(route, args, title, images, draft, record, persist, *, account=No
                      "draft": str(draft)}
             manifest = load(Path(paths["source_dir"]) / "resources.json", {})
             paths["attachments"] = "、".join(p.name for p in images) or "无"
-            message = (re.sub(r"\{(title|source_dir|draft|attachments)\}", lambda m: paths[m[1]], template).rstrip()
+            safety, attachments = fixed_prompt_layers()
+            message = (safety + "\n\n" + attachments + "\n\n"
+                       + re.sub(r"\{(title|source_dir|draft|attachments)\}", lambda m: paths[m[1]], template).rstrip()
                        + note_text.prompt(manifest.get("native_text")) + "\n")
             if kind:
                 message += "\n" + learning.prompt(kind) + " 请将学习草稿写入上述草稿路径。\n"
@@ -860,11 +895,11 @@ def make_draft(route, args, title, images, draft, record, persist, *, account=No
     diagram_rules = (diagram_render.BASE / "prompts" / "Diagram.md").read_text(encoding="utf-8") if route in FOLDERS or image_route(route) else ""
     if engine in ("codex", "deepseek"):
         model = "Codex" if engine == "codex" else "DeepSeek"
-        instruction = (prompt_section(model, "答题与问答") + "\n\n"
+        instruction = (prompt_for_route(args, model, "答题与问答") + "\n\n"
                        + f"笔记标题：{json.dumps(title, ensure_ascii=False)}\n")
         chemical_start = rules.index("【化学题的写法】")
         chemical_end = rules.index("【物理题】", chemical_start)
-        chemistry = prompt_section(model, "有机化学结构式")
+        chemistry = route_prompt_section(args, model, "有机化学结构式")
         rules = ("以下规范用于学科习题。\n\n" + rules[:chemical_start]
                  + "【化学题的写法】\n" + chemistry + "\n\n" + rules[chemical_end:])
     if engine == "deepseek":
@@ -876,7 +911,9 @@ def make_draft(route, args, title, images, draft, record, persist, *, account=No
     if engine != "codex" and attachment_dir is not None:
         prompt += note_text.prompt(manifest.get("native_text"))
     if kind:
-        prompt = learning.prompt(kind) + f"\n笔记标题：{json.dumps(title, ensure_ascii=False)}\n" + paths
+        safety, attachments = fixed_prompt_layers()
+        prompt = (safety + "\n\n" + attachments + "\n\n" + learning.prompt(kind)
+                  + f"\n笔记标题：{json.dumps(title, ensure_ascii=False)}\n" + paths)
         if kind == "check":
             prompt += "\n\n" + diagram_rules
         if engine != "codex" and attachment_dir is not None:
@@ -902,7 +939,11 @@ def make_draft(route, args, title, images, draft, record, persist, *, account=No
                 and not (kind or learning.draft_mode(text))):
             text = printable_sources(text)
     elif harness:
-        prompt = prompt_section("DeepSeek", "Harness 读图") + "\n\n" + prompt
+        # `prompt` already contains the fixed safety and attachment layers plus
+        # the route's main answer section.  Add only the Harness-specific
+        # section here; prepending prompt_for_route again duplicated the fixed
+        # layers and consumed tokens on every Harness task.
+        prompt += "\n\n" + route_prompt_section(args, "DeepSeek", "Harness 读图")
         permission = "danger-full-access" if deepseek_fa else "workspace-write"
         text = run_harness(args, prompt, attachment_dir or (images[0].parent if images else draft.parent), record, persist,
                            permission=permission)
@@ -913,13 +954,34 @@ def make_draft(route, args, title, images, draft, record, persist, *, account=No
         key = deepseek_api_key(args)
         content = [apiclient.text_part(prompt)]
         content.extend(apiclient.image_part(p) for p in images)
+        route_stream = (getattr(args, "stream", None) or (config or {}).get("api_stream", "off")) == "on"
         body = json.dumps({"model": args.ds_model, "messages": [{"role": "user", "content": content}],
-                           "temperature": 0.3, "stream": False}).encode("utf-8")
+                           "temperature": 0.3, "stream": route_stream,
+                           **({"stream_options": {"include_usage": True}} if route_stream else {})}).encode("utf-8")
         try:
             raw = request(apiclient.normalize_endpoint(args.ds_api_base), "POST", body,
                           {"Authorization": "Bearer " + key, "Content-Type": "application/json"},
                           timeout=args.timeout, proxy_variable="MIX_MODEL_PROXY")
-            reply = json.loads(raw)
+            if route_stream:
+                parts, usage = [], {}
+                for line in raw.decode("utf-8", "replace").splitlines():
+                    if not line.startswith("data:"):
+                        continue
+                    value = line[5:].strip()
+                    if value == "[DONE]":
+                        continue
+                    try:
+                        event = json.loads(value)
+                    except ValueError:
+                        continue
+                    usage.update(model_usage.completions(event).get("counts", {}))
+                    choices = event.get("choices") or []
+                    delta = choices[0].get("delta", {}) if choices and isinstance(choices[0], dict) else {}
+                    if isinstance(delta, dict) and isinstance(delta.get("content"), str):
+                        parts.append(delta["content"])
+                reply = {"choices": [{"message": {"content": "".join(parts)}}], "usage": usage}
+            else:
+                reply = json.loads(raw)
             if not isinstance(reply, dict):
                 raise ValueError("Non-object response")
         except (CloudError, ValueError) as exc:
@@ -1853,7 +1915,8 @@ def cycle(client, args, routes, *, notes=None, stopped=None, retry_after=None, p
                         elif route == "workbuddy":
                             context = followup_context() or ""
                         else:
-                            context = question_context.context(current_context, source, parent, title)
+                            context_mode = (config or {}).get("context", "summary") if config else "summary"
+                            context = question_context.context(current_context, source, parent, title, context_mode)
                         if (not draft.is_file() and engine == "deepseek" and options.ds_engine == "harness"
                                 and full_access(options, title, learning_kind=kind)):
                             current = client.notes()
@@ -2578,6 +2641,10 @@ def main(argv=None):
     parser.add_argument("--ds-provider", default=os.environ.get("MIX_DS_PROVIDER"))
     parser.add_argument("--ds-api-base", default=os.environ.get("MIX_DS_API_BASE"))
     parser.add_argument("--ds-model", default=os.environ.get("MIX_DS_MODEL"))
+    parser.add_argument("--stream", dest="stream", action="store_const", const="on", default=None,
+                        help="兼容 API 使用流式输出")
+    parser.add_argument("--no-stream", dest="stream", action="store_const", const="off",
+                        help="关闭兼容 API 流式输出")
     args = parser.parse_args(argv)
     if args.recent_failures:
         task_log.recent_failures(ROOT / "logs")

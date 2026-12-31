@@ -59,7 +59,7 @@ class ModelRouteTests(unittest.TestCase):
             self.addCleanup(p.stop)
         # Keep real prompts available; all artifacts and secrets are sandboxed in the fixture.
         (self.root / 'prompts').mkdir()
-        for name in ('DeepSeek', 'Codex', 'Schoolwork'):
+        for name in ('DeepSeek', 'Codex', 'Schoolwork', 'FixedSafety', 'FixedAttachments'):
             p = Path(pipeline.__file__).parent / 'prompts' / (name + '.md')
             (self.root / 'prompts' / p.name).write_bytes(p.read_bytes())
         self.cloud = Cloud()

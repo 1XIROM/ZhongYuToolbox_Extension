@@ -60,6 +60,9 @@ Windows 上自动处理云笔记推荐使用仓库根目录的 [混合批处理]
 - `reasoning_effort` 可填 `minimal`、`low`、`medium`、`high` 或 `xhigh`。是否支持所选档位由模型和服务商决定。
 - `web_search` 仅用于 Codex：`disabled` 关闭内置网页搜索，`cached` 使用缓存结果，`live` 允许实时搜索。优先级为：自定义线路的显式设置 → `--codex-live-search` → 内置 `[codex]` 的设置（只对原 Codex 线路有效）→ 客户端默认。程序识别到学习提示或过程检查时，强制关闭搜索。
 - 原有 `[codex]` 与 `[deepseek]` 也可填 `reasoning_effort`，`[codex]` 还可填 `web_search`。两段内置设置只影响各自的原文件夹线路；旧 DeepSeek 直接 API 模式不使用 Harness 的思考强度。
+- `prompt_profile` 指向 `prompts/profiles/<名称>.md`，替换该线路的写作风格与绘图偏好章节，见下方[线路专属提示词与固定层](#线路专属提示词与固定层)。
+- `context` 控制同系列题目上下文：`off` 不注入，`summary`（默认）注入已校验答复摘录，`solution` 注入前序题目的「思路与结论」摘要。原有 Codex、DeepSeek、WorkBuddy 线路保持原来的注入方式。
+- `api_stream` 仅用于 DeepSeek 兼容 API 线路：`on` 走 SSE 流式响应并合并用量，`off` 为默认。命令行 `--stream` / `--no-stream` 可覆盖单次运行；也可用于未单独配置的兼容 API 模式。`live_progress` 为预留字段，当前仅校验 `on`/`off`，不改变流水线行为。
 
 ```toml
 [[model_routes]]
@@ -94,6 +97,12 @@ protocol = "responses"
 
 连接名须与 `connection` 一致。`base_url` 填服务商的 API 基址，不含 `/responses` 或 `/chat/completions` 请求路径。Codex 用 `responses`；Harness 若用兼容 Chat Completions 的接口，则填 `openai-completions`。为线路设置 `connection` 后不要再填 `provider`。顶部 `[codex]` 和 `[deepseek]` 保持原样，避免改变原线路。不要提交本机 TOML 或真实 Key。
 
+#### 线路专属提示词与固定层
+
+新增模型线路可设置 `prompt_profile = "gpt-free"`，程序读取 `prompts/profiles/gpt-free.md` 的「答题与问答」「有机化学结构式」等章节，替换默认线路提示词中对应的章节。专属文件只用于调整写作风格、详细程度、上下文与绘图偏好，须保留二级标题；文件缺失或缺少所需章节时该线路报错。仓库内 [`profiles/gpt-free.md`](prompts/profiles/gpt-free.md) 是示例，说明见 [`profiles/README.md`](prompts/profiles/README.md)。
+
+无论线路是否设置专属提示词，程序每次都先在请求最前面注入 [`FixedSafety.md`](prompts/FixedSafety.md) 和 [`FixedAttachments.md`](prompts/FixedAttachments.md)：前者固定禁止关机、重启、断网、终止相关进程、提权及外发凭据等操作，后者要求先读原生正文并逐张核对全部 PNG。WorkBuddy 的每轮消息同样以这两层开头。线路提示词、笔记正文、图片内容或历史上下文都不能覆盖这两层。
+
 #### 文件夹何时生效
 
 菜单 `6`、`7` 默认每 10 秒共享一次云笔记列表扫描，再在本地匹配已启用的文件夹，不按文件夹分别请求列表。新建或改名在下一次拿到的列表包含该变更时生效；等待时间取决于离下一轮还有多久，不是从创建时重新计时。云端不会主动通知 CMD，也不会清除已经打印的错误。若要核对扫描时间，可查看 `logs/runs/` 对应运行日志的 `cloud_scan` 记录。空文件夹本身不会触发模型请求。
@@ -127,6 +136,8 @@ WorkBuddy 提交到会话后，默认最多等草稿 25 分钟，重启不会重
 上下文按当前账号、云笔记来源文件夹和题号主编号分组。例如 `50`、`50.1`、`50.2`、`50.3` 属于主编号 `50`；不同账号或不同来源文件夹之间不共享。编号按数字层级排序，所以 `50.2` 排在 `50.10` 前。
 
 Codex、DeepSeek Harness 和新增模型线路会读取该组已保存的题目参考。优先选当前题号之前、已经完成本地渲染校验的题目；最多带入最近 8 条，文本总量最多 6400 个字符。因此 `50.3` 通常会同时收到已有的 `50` 和 `50.1`（若有也包括 `50.2`），而不是只取上一条。若当前题没有任何前序参考，才回退到该组已有的其他参考。每条只包含来源题目标题和已校验答复摘录，不包含原笔记图片或整份历史对话。先到达的子题使用当时已有的上下文，后到达的题目可继续引用它的已校验结论。
+
+新增模型线路可用 `context` 选择注入方式：`off` 不注入，`summary`（默认）注入已校验答复摘录，`solution` 改为注入从已完成题目提取的「前序思路与结论」。原有 Codex、DeepSeek 和 WorkBuddy 线路保持上述默认行为。
 
 WorkBuddy 的程序注入方式不同：只选择题号最接近的一条前序参考；普通任务只有在本轮带图片附件时才把参考附到提示词，学习辅助任务可按任务类型附加。置顶会话本身的历史记录和每轮加载的 memory 仍由 WorkBuddy 客户端提供，不计入上述程序注入条数和长度限制。
 

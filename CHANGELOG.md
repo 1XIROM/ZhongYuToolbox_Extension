@@ -1,5 +1,11 @@
 # 变更记录
 
+## 2026-12-31 — 固定提示层、线路提示词与上下文配置
+
+- 新增 `FixedSafety.md` 与 `FixedAttachments.md` 两个固定提示层，程序在 Codex、DeepSeek（Harness 与兼容 API）和 WorkBuddy 每轮请求前注入，不可被线路提示词、笔记正文、图片或历史上下文覆盖。
+- 新增模型线路可用 `prompt_profile` 指向 `prompts/profiles/<名称>.md`，替换「答题与问答」「有机化学结构式」章节的写作风格与绘图偏好；固定安全与附件层仍强制前置。
+- 新增 `context`（`off`/`summary`/`solution`，默认 `summary`）控制同系列题目上下文，`solution` 模式注入从已完成题目提取的「前序思路与结论」。新增 `api_stream` 与 `--stream`/`--no-stream`，DeepSeek 兼容 API 可流式读取响应并合并用量。
+
 ## 2026-12-30 — 完整过程讲评与草稿修订
 
 - 过程检查改用 Markdown：给出独立错步、推测错因、按学生参数继续的完整解析，以及采用同一记号的更简洁第二解。三级提示仍使用 JSON，不提前给答案。绘图提示要求保持点名及相对位置；默认设点不用 `u`、`v`。

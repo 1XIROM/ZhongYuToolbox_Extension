@@ -23,6 +23,10 @@ fa = "off"
 image = "explicit"
 reasoning_effort = "high" # 可选：minimal、low、medium、high、xhigh
 web_search = "live" # 仅 Codex：disabled、cached、live
+# prompt_profile = "gpt-free" # 可选：pipeline/mix/prompts/profiles/<名称>.md
+# context = "summary" # off、summary、solution
+# live_progress = "off" # on、off；仅控制客户端阶段日志
+# api_stream = "off" # on、off；仅兼容 API 线路使用
 
 [[model_routes]]
 id = "gpt-63-astra"

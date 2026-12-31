@@ -13,6 +13,8 @@ ROUTE = re.compile(r"model-[a-z0-9][a-z0-9-]{0,39}")
 HARNESS_PROTOCOLS = {"openai-completions", "openai-responses", "anthropic-messages", "google-generative-ai"}
 REASONING_EFFORTS = {"minimal", "low", "medium", "high", "xhigh"}
 WEB_SEARCH_MODES = {"disabled", "cached", "live"}
+CONTEXT_MODES = {"off", "summary", "solution"}
+STREAM_MODES = {"on", "off"}
 
 
 def document(filename):
@@ -79,7 +81,8 @@ def configured_routes():
             require(isinstance(row, dict), "不是有效的表")
             require(not row.keys() - {"id", "folder", "client", "model", "enabled", "fa", "image",
                                       "provider", "profile", "connection", "accept_images",
-                                      "reasoning_effort", "web_search"}, "包含未知属性")
+                                      "reasoning_effort", "web_search", "prompt_profile", "context",
+                                      "live_progress", "api_stream"}, "包含未知属性")
             require(type(row.get("enabled", True)) is bool, "enabled 必须为布尔值")
             if not row.get("enabled", True):
                 continue
@@ -106,6 +109,16 @@ def configured_routes():
             require(search is None or (client == "codex" and isinstance(search, str)
                                        and search in WEB_SEARCH_MODES),
                     "web_search 只用于 Codex，值须为 disabled、cached 或 live")
+            prompt_profile = row.get("prompt_profile", "")
+            require(isinstance(prompt_profile, str) and
+                    (not prompt_profile or re.fullmatch(r"[A-Za-z0-9_-]{1,80}", prompt_profile)),
+                    "prompt_profile 不合法")
+            context = row.get("context", "summary")
+            require(context in CONTEXT_MODES, "context 只能是 off、summary 或 solution")
+            for field in ("live_progress", "api_stream"):
+                value = row.get(field)
+                require(value is None or (isinstance(value, str) and value in STREAM_MODES),
+                        f"{field} 只能是 on 或 off")
             for field in ("provider", "profile", "connection"):
                 value = row.get(field, "")
                 require(isinstance(value, str) and (not value or re.fullmatch(r"[A-Za-z0-9_-]{1,80}", value)),
