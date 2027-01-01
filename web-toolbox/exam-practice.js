@@ -5,6 +5,26 @@
     let session;
     const safeTags = new Set('DIV P SPAN BR B I U STRONG EM SUB SUP S UL OL LI TABLE THEAD TBODY TFOOT TR TD TH IMG BLOCKQUOTE PRE CODE'.split(' '));
     const omitted = 'script, style, iframe, object, embed, template, button, .toolBar, .answers, .analysis';
+    // 重建节点时允许透传的属性：排版、表格结构与题干自定义数据。
+    // 事件处理器（on*）、href / src / srcdoc / formaction 等可执行或可跳转属性一律不透传，
+    // src 只在下面的 IMG 分支里按协议白名单重建。
+    const safeAttrs = new Set('class style title dir lang align valign width height border cellpadding cellspacing rowspan colspan span label alt'.split(' '));
+    const unsafeStyle = /expression|javascript\s*:|behaviou?r\s*:|-moz-binding|@import/i;
+
+    function copyAttributes(from, to) {
+        for (const attr of from.attributes) {
+            const name = attr.name.toLowerCase();
+            if (name.startsWith('on')) continue;
+            if (!name.startsWith('data-') && !safeAttrs.has(name)) continue;
+            if (name === 'style') {
+                // 逐条声明过滤，剔除可执行写法后再整体写回
+                const value = attr.value.split(';').filter(part => part.trim() && !unsafeStyle.test(part)).join(';');
+                if (value) to.setAttribute('style', value);
+                continue;
+            }
+            to.setAttribute(name, attr.value);
+        }
+    }
 
     function element(tag, className, text) {
         const node = document.createElement(tag);
@@ -24,13 +44,15 @@
             }
             if (node.nodeType !== Node.ELEMENT_NODE) return;
             const clean = safeTags.has(node.tagName) ? element(node.tagName.toLowerCase()) : target;
+            if (clean !== target) copyAttributes(node, clean);
             if (node.tagName === 'IMG') {
                 const src = node.getAttribute('src');
                 if (!src) return;
                 let url;
                 try { url = new URL(src, base); } catch { return; }
                 if (!['https:', 'http:'].includes(url.protocol) || url.username || url.password) return;
-                clean.className = 'img-fluid';
+                // img-fluid 只兜底「不超出容器」，原 style 里的 width/height 优先，公式图不会再被放大
+                clean.classList.add('img-fluid');
                 clean.alt = node.alt || '';
                 clean.referrerPolicy = 'no-referrer';
                 clean.src = url.href;

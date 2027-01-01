@@ -15,24 +15,6 @@
 
     const OUT_ID = 'col_diag_out';
 
-    // 学校代码 → 老 host。官方客户端里 sxz 是硬编码默认值。
-    function schoolHost(code) {
-        return 'http://' + String(code || 'sxz').trim() + '.api.zykj.org';
-    }
-
-    function base() {
-        // 专栏接口只认老 host（http://<学校代码>.api.zykj.org）。
-        // 新 host一律 403/404，测它没有意义。
-        const stored = localStorage.getItem('navApiHost');
-        if (stored && /^https?:\/\//.test(stored)) return stored.replace(/\/+$/, '');
-        return schoolHost(localStorage.getItem('colSchool') || 'sxz');
-    }
-
-    function token() {
-        // 同上：专栏接口要老 host 的 token
-        return localStorage.getItem('navToken') || localStorage.getItem('token') || '';
-    }
-
     function out(text) {
         const el = document.getElementById(OUT_ID);
         if (el) {
@@ -116,26 +98,14 @@
     }
 
     async function probe() {
-        const b = base();
-        const t = token();
-        const navTok = localStorage.getItem('navToken') || '';
-        if (!navTok) {
-            out('还没有「专栏 token」。\n\n' +
-                '请先在页面顶部填 学校代码/用户名/密码，点「专栏登录」，再点这个诊断。\n\n' +
-                '原因：专栏接口只认老 host（http://sxz.api.zykj.org）签发的 token；\n' +
-                '你正常登录拿的是新 hosttoken，打专栏接口必然 403/404，\n' +
-                '所以这个诊断必须先有专栏 token 才有意义。');
+        const session = window.navColumnSession();
+        if (!session) {
+            out('没有当前学校的专栏凭据，请先完成 Toolbox 登录，再点「专栏登录」。');
             return;
         }
-        if (!t) {
-            out('没有 token：请先点「专栏登录」。');
-            return;
-        }
+        const { host: b, token: t } = session;
         const lines = [];
-        lines.push(`base   = ${b}`);
-        lines.push(`凭据   = 专栏 token（navToken，${navTok.length} 字符）`);
-        lines.push(`navApiHost = ${localStorage.getItem('navApiHost') || '(空)'}   colSchool = ${localStorage.getItem('colSchool') || '(空)'}`);
-        lines.push(`token  = len ${t.length}, head ${t.slice(0, 12)}…`);
+        lines.push(`base = ${b}   学校 = ${window.navSchoolCode()}`);
         lines.push('');
 
         for (const ep of ENDPOINTS) {
@@ -219,10 +189,6 @@ window.ColLogin = (function () {
     var API_KEY = 'navApiHost';
     var WEB_KEY = 'navPageBase';
 
-    var DEFAULTS = {
-        sxz: { server: 'http://sxz.api.zykj.org', webServer: 'http://sxz.school.zykj.org' }
-    };
-
     function $(id) { return document.getElementById(id); }
 
     function msg(text, isErr) {
@@ -236,8 +202,6 @@ window.ColLogin = (function () {
     }
 
     function hostOf(code) {
-        var t = DEFAULTS[code];
-        if (t) return Promise.resolve(t);
         // 未知学校代码：走官方发现接口（客户端同款）
         return fetch('https://hagateway.zykj.org/api/discovery/' + encodeURIComponent(code))
             .then(function (r) {
@@ -251,7 +215,9 @@ window.ColLogin = (function () {
     }
 
     async function login() {
-        var code = String(($('col_school') || {}).value || 'sxz').trim() || 'sxz';
+        var code = window.navSchoolCode();
+        var mainToken = localStorage.getItem('token');
+        if (!code || !mainToken) { msg('请先登录 Toolbox，专栏使用同一学校代码。', true); return; }
         var user = String(($('col_user') || {}).value || '').trim();
         var pwd = String(($('col_pwd') || {}).value || '');
         if (!user || !pwd) { msg('请先填用户名和密码', true); return; }
@@ -261,12 +227,9 @@ window.ColLogin = (function () {
         msg('正在解析学校代码…');
         try {
             var hosts = await hostOf(code);
-            localStorage.setItem(SCHOOL_KEY, code);
-            localStorage.setItem(API_KEY, hosts.server);
-            if (hosts.webServer) localStorage.setItem(WEB_KEY, hosts.webServer.replace(/\/+$/, '') + '/navPage.html');
-            window.NAV_HOST = localStorage.getItem(API_KEY);
-            window.NAV_PAGE_BASE = localStorage.getItem(WEB_KEY);
-
+            if (window.navSchoolCode() !== code || localStorage.getItem('token') !== mainToken) {
+                msg('主登录已变更，请重新点击专栏登录。', true); return;
+            }
             msg('正在向 ' + hosts.server + ' 认证…');
             var res = await fetch(hosts.server + '/api/TokenAuth/Login', {
                 method: 'POST',
@@ -277,16 +240,23 @@ window.ColLogin = (function () {
             var json = null;
             try { json = JSON.parse(text); } catch (e) { /* 非 JSON */ }
 
-            if (!json) { msg('登录返回非 JSON（HTTP ' + res.status + '）：' + text.slice(0, 120), true); return; }
+            if (!json) { msg('登录返回非 JSON（HTTP ' + res.status + '）：', true); return; }
             if (json.error) { msg('登录失败：' + (json.error.message || '未知错误'), true); return; }
             var result = json.result || json;
             var token = result && (result.accessToken || result.token);
-            if (!token) { msg('登录成功但没有 accessToken：' + text.slice(0, 160), true); return; }
+            if (!token) { msg('登录成功但没有 accessToken：', true); return; }
 
+            if (window.navSchoolCode() !== code || localStorage.getItem('token') !== mainToken) {
+                msg('主登录已变更，请重新点击专栏登录。', true); return;
+            }
+            localStorage.setItem(SCHOOL_KEY, code);
+            localStorage.setItem(API_KEY, hosts.server);
+            if (hosts.webServer) localStorage.setItem(WEB_KEY, hosts.webServer.replace(/\/+$/, ''));
+            else localStorage.removeItem(WEB_KEY);
             localStorage.setItem('navToken', token);
             localStorage.setItem('navTokenUser', user);
-            localStorage.removeItem('navTokenAt');
             localStorage.setItem('navTokenAt', String(Date.now()));
+            window.syncColumnSchool();
             msg('已拿到专栏 token（' + token.length + ' 字符），正在重新载入专栏页…');
 
             var frame = $('zxzl_iframe');
@@ -304,23 +274,24 @@ window.ColLogin = (function () {
     }
 
     function logout() {
-        localStorage.removeItem('navToken');
-        localStorage.removeItem('navTokenUser');
+        window.clearNavColumnSession();
+        window.syncColumnSchool();
         var frame = $('zxzl_iframe');
         if (frame) frame.src = 'about:blank';
         msg('已清除专栏 token（下次打开仍会回退到新 host token）');
     }
 
     function status() {
-        var t = localStorage.getItem('navToken') || '';
+        var session = window.navColumnSession();
+        var t = session ? session.token : '';
         var at = Number(localStorage.getItem('navTokenAt') || 0);
         return {
             user: localStorage.getItem('navTokenUser') || '',
             tokenLen: t.length,
             at: at ? new Date(at).toLocaleString() : '',
-            apiHost: localStorage.getItem(API_KEY) || window.NAV_HOST,
-            webHost: localStorage.getItem(WEB_KEY) || window.NAV_PAGE_BASE,
-            src: typeof window.navSrc === 'function' ? window.navSrc() : ''
+            apiHost: window.NAV_HOST,
+            webHost: window.NAV_PAGE_BASE,
+            school: window.navSchoolCode()
         };
     }
 

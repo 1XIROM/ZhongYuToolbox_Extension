@@ -86,20 +86,21 @@
     };
     window.navWebFromApi = navWebFromApi;
     window.navSchoolCode = () => {
-        for (const key of ["colSchool", "schoolCode"]) {
-            const code = String(localStorage.getItem(key) || "").trim().toLowerCase();
-            if (/^[a-z0-9][a-z0-9-]{0,62}$/.test(code)) return code;
-        }
-        return "";
+        const code = String(localStorage.getItem("schoolCode") || "").trim().toLowerCase();
+        return /^[a-z0-9][a-z0-9-]{0,62}$/.test(code) ? code : "";
     };
-    window.NAV_HOST = localStorage.getItem("navPageHost")
-        || localStorage.getItem("navApiHost")
-        || window.API_BASE_BASE_URL;
-    window.NAV_PAGE_FULL = localStorage.getItem("navPageFull");
-    if (window.NAV_PAGE_FULL === null) {
-        // 留空 = 走下面的 navPage 形态（与官方客户端一致）
-        window.NAV_PAGE_FULL = "";
-    }
+    window.navColumnSession = () => {
+        const code = window.navSchoolCode();
+        const host = localStorage.getItem("navApiHost") || "";
+        const token = localStorage.getItem("navToken") || "";
+        if (!code || localStorage.getItem("colSchool") !== code || !host || !token) return null;
+        return { host: host.replace(/\/+$/, ""), token, page: localStorage.getItem("navPageBase") };
+    };
+    window.clearNavColumnSession = () => {
+        for (const key of ["colSchool", "navApiHost", "navPageBase", "navToken", "navTokenUser", "navTokenAt"]) {
+            localStorage.removeItem(key);
+        }
+    };
     // navPage 的完整地址。历史上 localStorage["navPageBase"] 被写成过裸域名/根路径，
     // 结果 iframe 载进的是 SPA 首页并弹登录框，所以这里统一校正到 …/navPage.html。
     const normNavPage = (base) => {
@@ -114,13 +115,27 @@
             return u.toString();
         } catch (e) { return ''; }
     };
-    const schoolCode = window.navSchoolCode();
-    const navOrigin = navWebFromApi(window.NAV_HOST)
-        || (schoolCode ? `https://${schoolCode}.zyai.cc` : "");
-    window.NAV_PAGE_BASE = normNavPage(localStorage.getItem("navPageBase"))
-        || (navOrigin ? navOrigin + "/navPage.html" : "");
-    window.NAV_PAGE_FULL = String(window.NAV_PAGE_FULL || '').trim();
-    if (window.NAV_PAGE_FULL && /navPage\.html/i.test(window.NAV_PAGE_FULL)) window.NAV_PAGE_FULL = "";
+    window.syncColumnSchool = () => {
+        const school = window.navSchoolCode();
+        const session = window.navColumnSession();
+        const sameMainSchool = school && localStorage.getItem("token");
+        window.NAV_HOST = session?.host
+            || (sameMainSchool ? window.API_BASE_BASE_URL : "");
+        const discoveredWeb = localStorage.getItem("schoolWebBase");
+        const navOrigin = discoveredWeb || navWebFromApi(window.NAV_HOST)
+            || (school ? `https://${school}.zyai.cc` : "");
+        window.NAV_PAGE_BASE = normNavPage(session?.page || navOrigin);
+        const full = String(localStorage.getItem("navPageFull") || "").trim();
+        // 旧学校的自定义 SPA 地址不能覆盖当前学校。
+        window.NAV_PAGE_FULL = "";
+        try {
+            if (full && navOrigin && !/navPage\.html/i.test(full)
+                && new URL(full).origin === new URL(navOrigin).origin) window.NAV_PAGE_FULL = full;
+        } catch (e) { /* 无效历史配置 */ }
+        const field = document.getElementById("col_school");
+        if (field) field.value = school;
+    };
+    window.syncColumnSchool();
     // 统一出口：优先用真实 SPA（NAV_PAGE_FULL），否则走 navPage + 反推的 apiHost
     // token 优先用正常登录的 token（app 自己签发的），navToken 只作回退
     window.navSrc = (hash) => {
@@ -133,10 +148,15 @@
         // 现在 hash 也生效，默认仍是专栏列表。
         // 注意 token 优先级：navPage 认的是「专栏登录」签发的 navToken（老 host 体系），
         // 用 app 自己登录的 token 会被判定无效并弹回登录页，所以 navToken 优先。
-        if (!window.NAV_PAGE_BASE) return "about:blank";
-        return `${window.NAV_PAGE_BASE}?apiHost=${encodeURIComponent(window.NAV_HOST)}&apiToken=`
-            + (localStorage.getItem("navToken") || localStorage.getItem("token"))
-            + "#" + (hash || "/list?messageType=pager");
+        const session = window.navColumnSession();
+        const token = session?.token || localStorage.getItem("token");
+        if (!window.NAV_PAGE_BASE || !window.NAV_HOST || !token) return "about:blank";
+        const url = new URL(window.NAV_PAGE_BASE);
+        url.searchParams.set("apiHost", window.NAV_HOST);
+        url.searchParams.set("apiToken", token);
+        url.searchParams.set("schoolCode", window.navSchoolCode());
+        url.hash = String(hash || "/list?messageType=pager").replace(/^#/, "");
+        return url.toString();
     };
     window.CK_HASH = "/index/courseChoosing/StudentsCoursesList";
     // 教务系统 SPA 里「云笔记」页的路由；作为云笔记的第二个入口
@@ -1545,10 +1565,6 @@ document.addEventListener("DOMContentLoaded", function () {
 
 // 登录
 login_btn.onclick = async () => {
-    // 清除 localStorage 中的 API URL
-    localStorage.removeItem("apiBaseUrl");
-    localStorage.removeItem("apiBaseOrigin");
-
     $("#login_btn").prop("disabled", true);
     $("#login_btn").text("登录中");
 
@@ -1558,6 +1574,7 @@ login_btn.onclick = async () => {
     let schoolCode = (document.getElementById("school_code").value || "").trim().toLowerCase();
     let currentApiBaseUrl = window.API_BASE_URL;
     let schoolName = "";
+    let schoolWebBase = "";
 
     if (!schoolCode) {
         swal("请输入学校代码");
@@ -1579,11 +1596,11 @@ login_btn.onclick = async () => {
 
         const schoolInfo = await resp.json();
         schoolName = schoolInfo.name || schoolCode;
+        schoolWebBase = schoolInfo.webServer || "";
         currentApiBaseUrl = resolveSchoolApiBase(schoolInfo.server);
         // 直连学校时源站是 http，允许；回退到中转时仍要求 https。
         if (!window.SCHOOL_DIRECT && !currentApiBaseUrl.startsWith("https://")) throw new Error("http");
 
-        localStorage.setItem("schoolCode", schoolCode);
         $("#welc").text(schoolName);
     } catch (e) {
         swal(e.message === "http" ? "该校服务器只支持 http，暂时无法在线登录" : "学校代码无效或网络错误");
@@ -1635,6 +1652,13 @@ login_btn.onclick = async () => {
 
         for (let i in info) localStorage.setItem(i, info[i]);
 
+        // 只有主登录成功才切换学校；旧专栏凭据不能带到新学校/账号。
+        if (localStorage.getItem("colSchool") !== schoolCode ||
+            localStorage.getItem("navTokenUser") !== accountVal.trim()) {
+            window.clearNavColumnSession();
+        }
+        localStorage.setItem("schoolCode", schoolCode);
+        localStorage.setItem("schoolWebBase", schoolWebBase);
         // 保存 token 信息到 localStorage
         localStorage.setItem("token", token);
         localStorage.setItem("refreshToken", refreshToken);
@@ -1646,6 +1670,9 @@ login_btn.onclick = async () => {
         // 更新全局变量
         window.API_BASE_URL = currentApiBaseUrl;
         window.API_BASE_BASE_URL = currentApiBaseUrl; // 用于判断是否使用 special 路径
+        window.syncColumnSchool();
+        const columnFrame = document.getElementById("zxzl_iframe");
+        if (columnFrame && columnFrame.hasAttribute("src")) columnFrame.src = window.navSrc();
 
 
         $("#login_btn").prop("disabled", false);
@@ -1670,6 +1697,10 @@ async function logout() {
     localStorage.setItem("refreshToken", "");
     localStorage.setItem("tokenExpire", "");
     localStorage.setItem("refreshTokenExpire", "");
+    window.clearNavColumnSession();
+    window.syncColumnSchool();
+    const columnFrame = document.getElementById("zxzl_iframe");
+    if (columnFrame) columnFrame.src = "about:blank";
 }
 function startTokenRefresh() {
     window.tokenRefresh = setInterval(async () => {
@@ -1716,7 +1747,7 @@ function startTokenRefresh() {
 }
 let noteGetAllRunning = false;
 let currentPage = 1;      // 当前页码
-let pageSize = 20;        // 每页显示数量
+let pageSize = 50;        // 每页显示数量
 let allNotes = [];        // 存储解密后的所有笔记
 
 async function noteGetAll(page = 1) {
@@ -1759,15 +1790,22 @@ async function noteGetAll(page = 1) {
 
         pageNotes.forEach((item, i) => {
             const safeName = (item.fileName || '').replace(/'/g, "\\'").replace(/"/g, '&quot;');
+            // 与文件夹视图一致：创建与修改时间都列出来，否则看不出笔记新旧
+            const created = String(item.createTime || '未知');
+            const updated = String(item.updateTime || '未知');
             const template = `
-                <a onclick="if(downloading)swal('你已经在下载一个文件，耐心等待哦');else noteDownload('${item.fileId}','${item.fileName}')" 
-                   class="list-group-item list-group-item-action py-3 lh-tight a-note" 
-                   aria-current="true" 
+                <a onclick="if(downloading)swal('你已经在下载一个文件，耐心等待哦');else noteDownload('${item.fileId}','${item.fileName}')"
+                   class="list-group-item list-group-item-action py-3 lh-tight a-note"
+                   aria-current="true"
+                   data-file-id="${String(item.fileId ?? '').replace(/"/g, '&quot;')}"
+                   data-file-name="${safeName}"
+                   data-note-type="${String(item.type ?? '').replace(/"/g, '&quot;')}"
                    style="background:rgba(255,255,255,0) !important;">
-                        <div class="d-flex w-100 align-items-center justify-content-between">
-                            <strong class="note-name mb-1">${item.fileName}</strong>
-                            <div class="d-flex align-items-center gap-2">
-                                <small>${item.updateTime}</small>
+                        <div class="d-flex w-100 align-items-center justify-content-between gap-3">
+                            <strong class="note-name mb-1" style="min-width:0;">${item.fileName}</strong>
+                            <div class="d-flex flex-column align-items-end gap-1 flex-shrink-0">
+                                <small class="text-muted text-nowrap">创建：${created}</small>
+                                <small class="text-nowrap">修改：${updated}</small>
                             </div>
                         </div>
                 </a>`;
@@ -1784,48 +1822,102 @@ async function noteGetAll(page = 1) {
     }
 }
 
+// 跨文件夹的「全部笔记」原始列表，供 batch_pick.js 的「全选全部」使用。
+// 注意：allNotes 是顶层 let，不挂在 window 上，外部读 window.allNotes 恒为 undefined，
+// 这正是「全选全部」以前只会选到当前目录（根目录）笔记的原因。
+async function fetchAllCloudNotes({ includeFolders = false } = {}) {
+    const response = await fetch(`${window.API_BASE_URL}/CloudNotes/api/Notes/GetAll`, {
+        method: "GET",
+        headers: {
+            "Content-Type": "application/json",
+            "Authorization": `Bearer ${localStorage.getItem("token")}`
+        }
+    });
+    if (response.status == 401) throw new Error("登录已失效（401）");
+    const json = await response.json();
+    const data = JSON.parse(window.aesDecrypt(json.data) || "{}");
+    const list = Array.isArray(data.noteList) ? data.noteList : [];
+    return list.filter(item => item && (item.type == 1 || item.type == 12 || (includeFolders && String(item.type) === "0")));
+}
+window.fetchAllCloudNotes = fetchAllCloudNotes;
+
 // 渲染分页控件
 // 渲染分页控件（输入框 onchange 跳页）
 function renderPagination1() {
-    const totalPages = Math.ceil(allNotes.length / pageSize);
+    const total = allNotes.length;
+    const totalPages = Math.max(1, Math.ceil(total / pageSize));
+    // 只有一页时不挂分页条，和文件夹视图、任务中心保持一致
     if (totalPages <= 1) return;
 
+    const offset = (currentPage - 1) * pageSize;
     let html = `
-    <div class="mt-3 d-flex justify-content-center align-items-center gap-3 flex-wrap">
-        <button class="btn btn-sm btn-outline-primary" 
-                ${currentPage === 1 ? 'disabled' : ''} 
-                onclick="noteGetAll(${currentPage - 1})">
-            上一页
-        </button>
-
-        <div class="d-flex align-items-center gap-1">
-            <input type="number" id="pageInput" min="1" max="${totalPages}" value="${currentPage}" 
-                   class="form-control form-control-sm text-center" 
-                   style="width: 60px;" 
-                   onchange="goToPage()">
-            <span>/ ${totalPages}</span>
+    <div id="noteAllPager" class="mt-3 px-2 pb-2">
+        <nav class="d-flex flex-wrap align-items-center gap-2" aria-label="全部笔记分页">
+            <button type="button" class="btn btn-sm btn-outline-primary" ${currentPage === 1 ? 'disabled' : ''}
+                    onclick="noteGetAll(1)">首页</button>
+            <button type="button" class="btn btn-sm btn-outline-primary" ${currentPage === 1 ? 'disabled' : ''}
+                    onclick="noteGetAll(${currentPage - 1})">上一页</button>
+            <span class="small text-muted">第 ${currentPage} / ${totalPages} 页 · 第 ${offset + 1}–${Math.min(offset + pageSize, total)} 条，共 ${total} 条</span>
+            <button type="button" class="btn btn-sm btn-outline-primary" ${currentPage === totalPages ? 'disabled' : ''}
+                    onclick="noteGetAll(${currentPage + 1})">下一页</button>
+            <button type="button" class="btn btn-sm btn-outline-primary" ${currentPage === totalPages ? 'disabled' : ''}
+                    onclick="noteGetAll(${totalPages})">末页</button>
+        </nav>
+        <div class="d-flex flex-wrap align-items-center justify-content-between gap-2 mt-2">
+            <ul id="noteAllPageNums" class="pagination pagination-sm mb-0 flex-wrap" aria-label="页码"></ul>
+            <div class="d-flex align-items-center gap-2">
+                <label for="pageInput" class="small text-muted mb-0">跳转到第</label>
+                <input type="number" id="pageInput" min="1" max="${totalPages}" step="1" value="${currentPage}"
+                       class="form-control form-control-sm text-center" style="width: 78px;" inputmode="numeric"
+                       aria-label="页码"
+                       onkeydown="if(event.key==='Enter'){event.preventDefault();goToPage();}">
+                <span class="small text-muted">页</span>
+                <button type="button" class="btn btn-sm btn-outline-primary" onclick="goToPage()">跳转</button>
+            </div>
         </div>
-
-        <button class="btn btn-sm btn-outline-primary" 
-                ${currentPage === totalPages ? 'disabled' : ''} 
-                onclick="noteGetAll(${currentPage + 1})">
-            下一页
-        </button>
     </div>
     `;
 
     $("#noteList2").append(html);
+
+    // 页码条用 DOM 构建，页码序列复用 notePageNumbers()（与文件夹视图同一套规则）
+    const nums = document.getElementById('noteAllPageNums');
+    if (!nums) return;
+    nums.replaceChildren();
+    for (const item of notePageNumbers(currentPage, totalPages)) {
+        const li = document.createElement('li');
+        if (typeof item !== 'number') {
+            li.className = 'page-item disabled';
+            const span = document.createElement('span');
+            span.className = 'page-link';
+            span.textContent = item;
+            li.append(span);
+        } else {
+            li.className = `page-item${item === currentPage ? ' active' : ''}`;
+            const button = document.createElement('button');
+            button.type = 'button';
+            button.className = 'page-link';
+            button.textContent = String(item);
+            button.setAttribute('aria-label', `第 ${item} 页`);
+            if (item === currentPage) button.setAttribute('aria-current', 'page');
+            button.addEventListener('click', () => noteGetAll(item));
+            li.append(button);
+        }
+        nums.append(li);
+    }
 }
 
 // 处理页码跳转
 function goToPage() {
     const input = document.getElementById('pageInput');
-    let page = parseInt(input.value);
-    const totalPages = Math.ceil(allNotes.length / pageSize);
+    if (!input) return;
+    let page = parseInt(input.value, 10);
+    const totalPages = Math.max(1, Math.ceil(allNotes.length / pageSize));
 
-    if (isNaN(page) || page < 1) page = 1;
+    if (!Number.isFinite(page) || page < 1) page = 1;
     if (page > totalPages) page = totalPages;
 
+    // noteGetAll 会整片重绘，越界输入夹紧后的页码会自然回填到输入框
     noteGetAll(page);
 }
 
@@ -4033,28 +4125,85 @@ async function readCloudOperationResult(parent) {
     return fetchCloudNotesByParent(parent);
 }
 
+// ============ 云笔记列表：排序与分页 ============
+// 排序方向写进选项文案（从 A 到 Z / 从新到旧），所以这里只需按 key 排序。
+// 文件夹始终排在笔记前面，与排序方式无关 —— 这是原有行为，保持不变。
+const cloudNoteSortKey = "cloudNoteSort";
+const cloudNoteSortOptions = ["name-asc", "name-desc", "update-desc", "update-asc", "create-desc", "create-asc"];
+const cloudNotePageSize = 50;
+let cloudNoteSort = (() => {
+    try {
+        const saved = localStorage.getItem(cloudNoteSortKey);
+        return cloudNoteSortOptions.includes(saved) ? saved : "name-asc";
+    } catch (e) { return "name-asc"; }
+})();
+let cloudNotePage = 1;
+let cloudNotePagerParent = null;
+
+// createTime / updateTime 可能是 "2024-10-06 12:34:56"、ISO 串或毫秒时间戳，统一转成数值再比。
+function noteTimeValue(note, key) {
+    const raw = note ? note[key] : null;
+    if (raw === undefined || raw === null || raw === "") return NaN;
+    if (typeof raw === "number") return raw;
+    const text = String(raw).trim();
+    if (/^\d+$/.test(text)) return Number(text);
+    let parsed = Date.parse(text);
+    if (Number.isNaN(parsed)) parsed = Date.parse(text.replace(" ", "T"));
+    return Number.isNaN(parsed) ? NaN : parsed;
+}
+
+function compareCloudNotes(a, b, sort) {
+    const af = String(a.type) === "0", bf = String(b.type) === "0";
+    if (af && !bf) return -1;
+    if (!af && bf) return 1;
+    const [field, direction] = String(sort || "name-asc").split("-");
+    const sign = direction === "desc" ? -1 : 1;
+    const byName = () => String(a.fileName || "").localeCompare(String(b.fileName || ""), "zh-Hans-CN");
+    if (field === "name") return byName() * sign;
+    const key = field === "create" ? "createTime" : "updateTime";
+    const av = noteTimeValue(a, key), bv = noteTimeValue(b, key);
+    const am = Number.isNaN(av), bm = Number.isNaN(bv);
+    // 缺时间的条目固定沉底，不随正倒序翻转；两边都缺就退回按名称
+    if (am && bm) return byName();
+    if (am) return 1;
+    if (bm) return -1;
+    if (av === bv) return byName();
+    return (av < bv ? -1 : 1) * sign;
+}
+
 function renderNotes(notes) {
     const container = document.getElementById("noteList");
     if (!container) return;
     const rows = Array.isArray(notes) ? [...notes] : [];
     window._cloudNoteNodes = rows;
+    // 换目录回到第 1 页；同一目录内的刷新（新建文件夹、移入回收站）保持当前页
+    const parent = String(window._cloudNoteParent || "0");
+    if (parent !== cloudNotePagerParent) { cloudNotePagerParent = parent; cloudNotePage = 1; }
+    const select = document.getElementById("noteSort");
+    if (select && select.value !== cloudNoteSort) select.value = cloudNoteSort;
     container.replaceChildren();
     if (rows.length === 0) {
         container.textContent = "\uFF08\u6B64\u6587\u4EF6\u5939\u4E3A\u7A7A\uFF09";
         container.className = "list-group list-group-flush text-center text-muted py-4";
+        renderNotePager(0);
         return;
     }
     container.className = "list-group list-group-flush";
-    rows.sort((a, b) => {
-        const af = String(a.type) === "0", bf = String(b.type) === "0";
-        if (af && !bf) return -1;
-        if (!af && bf) return 1;
-        return String(a.fileName || "").localeCompare(String(b.fileName || ""), "zh-Hans-CN");
-    });
-    for (const note of rows) {
+    rows.sort((a, b) => compareCloudNotes(a, b, cloudNoteSort));
+    const pageCount = Math.max(1, Math.ceil(rows.length / cloudNotePageSize));
+    if (cloudNotePage > pageCount) cloudNotePage = pageCount;
+    if (cloudNotePage < 1) cloudNotePage = 1;
+    const offset = (cloudNotePage - 1) * cloudNotePageSize;
+    for (const note of rows.slice(offset, offset + cloudNotePageSize)) {
         const isFolder = String(note.type) === "0";
         const row = document.createElement("div");
         row.className = "list-group-item d-flex justify-content-between align-items-center gap-2";
+        // batch_pick.js 靠这三个 data-* 注入勾选框与做范围选择。
+        // 以前它用 a.list-group-item 选择器 + __bpLastNotes 下标对齐，
+        // 行改成 div 且加了排序/分页之后两边就对不上了（文件夹页勾选框整个消失）。
+        row.dataset.fileId = String(note.fileId ?? "");
+        row.dataset.fileName = String(note.fileName ?? "");
+        row.dataset.noteType = String(note.type ?? "");
         const open = document.createElement("button");
         open.type = "button";
         open.className = "btn btn-link link-body-emphasis text-decoration-none text-start flex-grow-1 p-0";
@@ -4071,7 +4220,12 @@ function renderNotes(notes) {
         title.textContent = String(note.fileName || "\u672A\u547D\u540D");
         const meta = document.createElement("small");
         meta.className = "d-block text-muted";
-        meta.textContent = `\u521B\u5EFA\u65F6\u95F4\uFF1A${String(note.createTime || "\u672A\u77E5")}`;
+        // 排序里有「按修改时间」，所以行内也要把修改时间显示出来，否则排完看不出依据
+        const created = String(note.createTime || "\u672A\u77E5");
+        const updated = String(note.updateTime || "").trim();
+        meta.textContent = updated
+            ? `\u521B\u5EFA\uFF1A${created}\u3000\u4FEE\u6539\uFF1A${updated}`
+            : `\u521B\u5EFA\u65F6\u95F4\uFF1A${created}`;
         info.append(title, meta);
         main.append(icon, info);
         open.append(main);
@@ -4096,7 +4250,124 @@ function renderNotes(notes) {
         }
         container.append(row);
     }
+    renderNotePager(rows.length);
 }
+
+// 页码序列：首 3 页 + 末 3 页 + 当前页邻域，中间用省略号接起来（与任务中心一致）
+function notePageNumbers(current, total) {
+    if (total <= 9) return Array.from({ length: total }, (_, i) => i + 1);
+    const wanted = [1, 2, 3, total - 2, total - 1, total, current - 1, current, current + 1]
+        .filter(n => n >= 1 && n <= total);
+    const list = [...new Set(wanted)].sort((a, b) => a - b);
+    const out = [];
+    let prev = 0;
+    for (const n of list) {
+        if (prev && n - prev > 1) out.push("\u2026");
+        out.push(n);
+        prev = n;
+    }
+    return out;
+}
+
+function renderNotePager(total) {
+    const nav = document.getElementById("notePager");
+    const bar = document.getElementById("notePagerBar");
+    if (!nav || !bar) return;
+    const pageCount = Math.max(1, Math.ceil(total / cloudNotePageSize));
+    // 只有一页时整条收起，免得每层文件夹底下都挂一行空导航
+    if (total <= cloudNotePageSize) {
+        nav.classList.add("d-none");
+        bar.classList.add("d-none");
+        return;
+    }
+    nav.classList.remove("d-none");
+    bar.classList.remove("d-none");
+    const offset = (cloudNotePage - 1) * cloudNotePageSize;
+    const info = document.getElementById("notePagerInfo");
+    if (info) {
+        info.textContent = `\u7B2C ${cloudNotePage} / ${pageCount} \u9875 \u00B7 \u7B2C ${offset + 1}\u2013${Math.min(offset + cloudNotePageSize, total)} \u6761\uFF0C\u5171 ${total} \u6761`;
+    }
+    for (const id of ["notePagerFirst", "notePagerPrev"]) {
+        const el = document.getElementById(id);
+        if (el) el.disabled = cloudNotePage === 1;
+    }
+    for (const id of ["notePagerNext", "notePagerLast"]) {
+        const el = document.getElementById(id);
+        if (el) el.disabled = cloudNotePage === pageCount;
+    }
+    const nums = document.getElementById("notePagerNums");
+    if (nums) {
+        nums.replaceChildren();
+        for (const item of notePageNumbers(cloudNotePage, pageCount)) {
+            const li = document.createElement("li");
+            const ellipsis = typeof item !== "number";
+            li.className = `page-item${ellipsis ? " disabled" : ""}${item === cloudNotePage ? " active" : ""}`;
+            if (ellipsis) {
+                const span = document.createElement("span");
+                span.className = "page-link";
+                span.textContent = item;
+                li.append(span);
+                nums.append(li);
+                continue;
+            }
+            const button = document.createElement("button");
+            button.type = "button";
+            button.className = "page-link";
+            button.textContent = String(item);
+            button.setAttribute("aria-label", `\u7B2C ${item} \u9875`);
+            if (item === cloudNotePage) button.setAttribute("aria-current", "page");
+            button.addEventListener("click", () => noteGoToPage(item));
+            li.append(button);
+            nums.append(li);
+        }
+    }
+    const input = document.getElementById("notePagerInput");
+    if (input) {
+        input.max = String(pageCount);
+        // 正在输入时别覆盖用户敲的内容
+        if (document.activeElement !== input) input.value = String(cloudNotePage);
+    }
+}
+
+function noteRepaint() {
+    // 走 window.renderNotes：batch_pick.js 会包一层做勾选框装饰，绕过它会掉装饰
+    if (typeof window.renderNotes === "function") window.renderNotes(window._cloudNoteNodes || []);
+}
+
+function noteGoToPage(target) {
+    const rows = window._cloudNoteNodes || [];
+    const pageCount = Math.max(1, Math.ceil(rows.length / cloudNotePageSize));
+    let page = parseInt(target, 10);
+    if (!Number.isFinite(page)) page = cloudNotePage;
+    cloudNotePage = Math.max(1, Math.min(pageCount, page));
+    noteRepaint();
+    const list = document.getElementById("noteList");
+    if (list && typeof list.scrollIntoView === "function") list.scrollIntoView({ block: "nearest" });
+}
+
+function noteStepPage(delta) { noteGoToPage(cloudNotePage + delta); }
+function noteLastPage() {
+    const rows = window._cloudNoteNodes || [];
+    noteGoToPage(Math.max(1, Math.ceil(rows.length / cloudNotePageSize)));
+}
+function noteJumpFromInput() {
+    const input = document.getElementById("notePagerInput");
+    // 先失焦，render 才会把输入框同步回实际页码（越界输入要能看到被夹到哪一页）
+    if (input) input.blur();
+    noteGoToPage(input ? input.value : cloudNotePage);
+}
+function noteSortChange(value) {
+    if (!cloudNoteSortOptions.includes(value)) return;
+    cloudNoteSort = value;
+    cloudNotePage = 1;
+    try { localStorage.setItem(cloudNoteSortKey, value); } catch (e) { /* 无痕模式下忽略 */ }
+    noteRepaint();
+}
+window.noteGoToPage = noteGoToPage;
+window.noteStepPage = noteStepPage;
+window.noteLastPage = noteLastPage;
+window.noteJumpFromInput = noteJumpFromInput;
+window.noteSortChange = noteSortChange;
 
 async function createCloudFolder() {
     const parent = String(window._cloudNoteParent || "0");

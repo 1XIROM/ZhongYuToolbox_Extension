@@ -1,9 +1,19 @@
-﻿(() => {
+(() => {
     'use strict';
     const byId = id => document.getElementById(id);
     let refreshing = false;
     let lastData = null;
+    let lastSignature = '';
+    const pageSize = 50;
+    let page = 1;
+    let pageCount = 1;
     const flagged = value => value === true || value === 1 || String(value || '').trim().toLowerCase() === 'true' || String(value || '').trim() === '1';
+
+    // 后台每 10 秒拉一次，任务没变就别重建 DOM：
+    // 否则表格行和页码按钮会被整片换掉，正好在点的那一下落空。
+    function signatureOf(data) {
+        return JSON.stringify([data?.tasks || [], data?.counts || {}, byId('taskCenterFilter')?.value || 'all']);
+    }
 
     async function refresh() {
         if (refreshing) return;
@@ -14,7 +24,11 @@
             const data = await response.json();
             if (!response.ok || data.error) throw new Error(data.error || `HTTP ${response.status}`);
             lastData = data;
-            render(data);
+            const signature = signatureOf(data);
+            if (signature !== lastSignature) {
+                lastSignature = signature;
+                render(data);
+            }
             message.textContent = `\u6700\u8FD1\u5237\u65B0\uFF1A${new Date(data.updatedAt).toLocaleString()}`;
             message.className = 'small text-muted';
         } catch (error) {
@@ -35,6 +49,15 @@
         }
         const filter = byId('taskCenterFilter')?.value || 'all';
         const rows = (data.tasks || []).filter(row => filter === 'all' || row.status === filter);
+        pageCount = Math.max(1, Math.ceil(rows.length / pageSize));
+        page = Math.min(page, pageCount);
+        const offset = (page - 1) * pageSize;
+        byId('taskCenterPageInfo').textContent = rows.length
+            ? `第 ${page} / ${pageCount} 页 · 第 ${offset + 1}–${Math.min(offset + pageSize, rows.length)} 条，共 ${rows.length} 条`
+            : '共 0 条任务';
+        for (const id of ['taskCenterFirst', 'taskCenterPrev']) byId(id).disabled = page === 1;
+        for (const id of ['taskCenterNext', 'taskCenterLast']) byId(id).disabled = page === pageCount;
+        renderPager();
         const body = byId('taskCenterRows');
         body.replaceChildren();
         if (!rows.length) {
@@ -45,7 +68,7 @@
             td.textContent = '\u5F53\u524D\u7B5B\u9009\u6761\u4EF6\u4E0B\u6CA1\u6709\u4EFB\u52A1\u8BB0\u5F55\u3002\u65B0\u4EFB\u52A1\u9700\u7B49\u6D41\u6C34\u7EBF\u626B\u63CF\u5E76\u5F00\u59CB\u5904\u7406\u540E\u624D\u4F1A\u51FA\u73B0\u3002';
             tr.append(td); body.append(tr); return;
         }
-        for (const row of rows) {
+        for (const row of rows.slice(offset, offset + pageSize)) {
             const tr = document.createElement('tr');
             const route = [row.routeName, row.client, row.model].filter(Boolean).join(' · ');
             const vals = [route, row.title, row.status, row.stage,
@@ -74,6 +97,71 @@
             tr.append(actions);
             body.append(tr);
         }
+    }
+
+    // 页码序列：首 3 页 + 末 3 页 + 当前页邻域，中间用省略号接起来
+    function pageNumbers(current, total) {
+        if (total <= 9) return Array.from({ length: total }, (_, i) => i + 1);
+        const wanted = [1, 2, 3, total - 2, total - 1, total, current - 1, current, current + 1]
+            .filter(n => n >= 1 && n <= total);
+        const list = [...new Set(wanted)].sort((a, b) => a - b);
+        const out = [];
+        let prev = 0;
+        for (const n of list) {
+            if (prev && n - prev > 1) out.push('\u2026');
+            out.push(n);
+            prev = n;
+        }
+        return out;
+    }
+
+    function renderPager() {
+        const list = byId('taskCenterPageNums');
+        if (!list) return;
+        list.replaceChildren();
+        for (const item of pageNumbers(page, pageCount)) {
+            const li = document.createElement('li');
+            const ellipsis = typeof item !== 'number';
+            li.className = `page-item${ellipsis ? ' disabled' : ''}${item === page ? ' active' : ''}`;
+            if (ellipsis) {
+                const span = document.createElement('span');
+                span.className = 'page-link';
+                span.textContent = item;
+                li.append(span);
+                list.append(li);
+                continue;
+            }
+            const button = document.createElement('button');
+            button.type = 'button';
+            button.className = 'page-link';
+            button.textContent = String(item);
+            button.setAttribute('aria-label', `第 ${item} 页`);
+            if (item === page) button.setAttribute('aria-current', 'page');
+            button.addEventListener('click', () => {
+                if (!lastData || item === page) return;
+                page = item;
+                render(lastData);
+            });
+            li.append(button);
+            list.append(li);
+        }
+        const input = byId('taskCenterPageInput');
+        if (input) {
+            input.max = String(pageCount);
+            // 后台每 10 秒自动刷新，别把正在输入的页码冲掉
+            if (document.activeElement !== input) input.value = String(page);
+        }
+    }
+
+    function goToPage() {
+        if (!lastData) return;
+        const input = byId('taskCenterPageInput');
+        let target = parseInt(input?.value, 10);
+        if (!Number.isFinite(target)) target = page;
+        // 先失焦，render 才会把输入框同步回实际页码（越界输入要能看到被夹到哪一页）
+        input?.blur();
+        page = Math.max(1, Math.min(pageCount, target));
+        render(lastData);
     }
 
     async function showDetail(row) {
@@ -112,6 +200,7 @@
             const data = await response.json();
             if (!response.ok) throw new Error(data.error || `HTTP ${response.status}`);
             lastData = data;
+            lastSignature = signatureOf(data);
             render(data);
         } catch (error) {
             const message = byId('taskCenterMessage');
@@ -162,7 +251,29 @@
 
     window.taskCenter = { refresh, requestCloudSnapshot, get data() { return lastData; } };
     document.addEventListener('DOMContentLoaded', () => {
-        byId('taskCenterFilter')?.addEventListener('change', () => lastData && render(lastData));
+        byId('taskCenterFilter')?.addEventListener('change', () => {
+            page = 1;
+            if (lastData) {
+                lastSignature = signatureOf(lastData);
+                render(lastData);
+            }
+        });
+        for (const [id, target] of [
+            ['taskCenterFirst', () => 1], ['taskCenterPrev', () => page - 1],
+            ['taskCenterNext', () => page + 1], ['taskCenterLast', () => pageCount]
+        ]) {
+            byId(id)?.addEventListener('click', () => {
+                if (!lastData) return;
+                page = Math.max(1, Math.min(pageCount, target()));
+                render(lastData);
+            });
+        }
+        byId('taskCenterPageGo')?.addEventListener('click', goToPage);
+        byId('taskCenterPageInput')?.addEventListener('keydown', event => {
+            if (event.key !== 'Enter') return;
+            event.preventDefault();
+            goToPage();
+        });
         if (location.hash === '#TaskCenter') refresh();
         window.setInterval(() => {
             const pane = byId('TaskCenter');

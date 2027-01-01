@@ -391,7 +391,7 @@
                                     <h1 id="welc2"></h1>
                                     <div class="login-bottom form-group mb-3">
                                         <button id="logout_btn" type="button"
-                                            class="btn btn-outline-primary form-control" onclick="logout()">注销
+                                            class="btn btn-outline-primary form-control" onclick="logout()">退出登录
                                         </button>
                                         <div class="invalid-feedback"></div>
                                     </div>
@@ -469,8 +469,20 @@
                     <!-- tab content -->
                     <div class="tab-content mt-3">
                         <div class="tab-pane fade show active" id="dir" role="tabpanel">
-                            <div class="d-flex justify-content-end align-items-center mt-2">
-                                <button type="button" class="btn btn-outline-primary btn-sm me-2" onclick="createCloudFolder()">&#x65B0;&#x5EFA;&#x6587;&#x4EF6;&#x5939;</button>
+                            <div class="d-flex flex-wrap justify-content-end align-items-center gap-2 mt-2">
+                                <div class="d-flex align-items-center gap-2 me-auto">
+                                    <label for="noteSort" class="small text-muted mb-0">&#x6392;&#x5E8F;</label>
+                                    <select id="noteSort" class="form-select form-select-sm" style="width: auto;"
+                                        onchange="noteSortChange(this.value)" aria-label="&#x4E91;&#x7B14;&#x8BB0;&#x6392;&#x5E8F;&#x65B9;&#x5F0F;">
+                                        <option value="name-asc">&#x540D;&#x79F0;&#xFF08;&#x4ECE; A &#x5230; Z&#xFF09;</option>
+                                        <option value="name-desc">&#x540D;&#x79F0;&#xFF08;&#x4ECE; Z &#x5230; A&#xFF09;</option>
+                                        <option value="update-desc">&#x4FEE;&#x6539;&#x65F6;&#x95F4;&#xFF08;&#x4ECE;&#x65B0;&#x5230;&#x65E7;&#xFF09;</option>
+                                        <option value="update-asc">&#x4FEE;&#x6539;&#x65F6;&#x95F4;&#xFF08;&#x4ECE;&#x65E7;&#x5230;&#x65B0;&#xFF09;</option>
+                                        <option value="create-desc">&#x521B;&#x5EFA;&#x65F6;&#x95F4;&#xFF08;&#x4ECE;&#x65B0;&#x5230;&#x65E7;&#xFF09;</option>
+                                        <option value="create-asc">&#x521B;&#x5EFA;&#x65F6;&#x95F4;&#xFF08;&#x4ECE;&#x65E7;&#x5230;&#x65B0;&#xFF09;</option>
+                                    </select>
+                                </div>
+                                <button type="button" class="btn btn-outline-primary btn-sm" onclick="createCloudFolder()">&#x65B0;&#x5EFA;&#x6587;&#x4EF6;&#x5939;</button>
                                 <a id="dir_cloudnote" class="btn btn-outline-success btn-sm" href="javascript:void(0)"
                                     title="在新标签页打开教务系统登录页（https://学校代码.zyai.cc/#/login）；不再在当前页内切换云笔记路由"
                                     onclick="return window.zxzl_openLoginPage(event, 'dir_cloudnote_msg')">
@@ -486,6 +498,25 @@
                             </nav>
                             <!-- 笔记列表 -->
                             <div id="noteList" class="list-group list-group-flush"></div>
+                            <!-- 分页：根目录与各级文件夹通用 -->
+                            <nav id="notePager" class="d-flex flex-wrap align-items-center gap-2 mt-2 d-none" aria-label="云笔记列表分页">
+                                <button type="button" id="notePagerFirst" class="btn btn-sm btn-outline-primary" onclick="noteGoToPage(1)">&#x9996;&#x9875;</button>
+                                <button type="button" id="notePagerPrev" class="btn btn-sm btn-outline-primary" onclick="noteStepPage(-1)">&#x4E0A;&#x4E00;&#x9875;</button>
+                                <span id="notePagerInfo" class="small text-muted" aria-live="polite"></span>
+                                <button type="button" id="notePagerNext" class="btn btn-sm btn-outline-primary" onclick="noteStepPage(1)">&#x4E0B;&#x4E00;&#x9875;</button>
+                                <button type="button" id="notePagerLast" class="btn btn-sm btn-outline-primary" onclick="noteLastPage()">&#x672B;&#x9875;</button>
+                            </nav>
+                            <div id="notePagerBar" class="d-flex flex-wrap align-items-center justify-content-between gap-2 mt-2 d-none">
+                                <ul id="notePagerNums" class="pagination pagination-sm mb-0 flex-wrap" aria-label="&#x9875;&#x7801;"></ul>
+                                <div class="d-flex align-items-center gap-2">
+                                    <label for="notePagerInput" class="small text-muted mb-0">&#x8DF3;&#x8F6C;&#x5230;&#x7B2C;</label>
+                                    <input type="number" id="notePagerInput" class="form-control form-control-sm text-center"
+                                        style="width: 78px;" min="1" step="1" value="1" inputmode="numeric" aria-label="&#x9875;&#x7801;"
+                                        onkeydown="if(event.key==='Enter'){event.preventDefault();noteJumpFromInput();}">
+                                    <span class="small text-muted">&#x9875;</span>
+                                    <button type="button" id="notePagerGo" class="btn btn-sm btn-outline-primary" onclick="noteJumpFromInput()">&#x8DF3;&#x8F6C;</button>
+                                </div>
+                            </div>
                         </div>
                         <div class="tab-pane fade" id="tchShare" role="tabpanel">
                             <div class="d-flex flex-wrap align-items-center gap-2 mt-3 mb-2">
@@ -676,7 +707,7 @@
                     <div class="row g-2 align-items-end">
                         <div class="col-auto">
                             <label class="form-label small mb-0">学校代码</label>
-                            <input id="col_school" class="form-control form-control-sm" style="width:80px" value="sxz">
+                            <input id="col_school" class="form-control form-control-sm" style="width:100px" readonly placeholder="随主登录">
                         </div>
                         <div class="col-auto">
                             <label class="form-label small mb-0">用户名</label>
@@ -1232,18 +1263,6 @@
                             <button class="btn btn-lg btn-primary" type="button" onclick="show_online_test()">网阅联考
                             </button>
                         </div>
-                        <fieldset>
-                            <legend class="mt-4">开发者选项</legend>
-                            <div class="form-check form-switch">
-                                <input class="form-check-input" type="checkbox" id="flexSwitchCheckDefault">
-                                <label class="form-check-label" for="flexSwitchCheckDefault">启用iframe预览</label>
-                            </div>
-                            <div class="form-check form-switch">
-                                <input class="form-check-input" type="checkbox" id="flexSwitchCheckChecked" disabled
-                                    checked>
-                                <label class="form-check-label" for="flexSwitchCheckChecked">启用优客畅学</label>
-                            </div>
-                        </fieldset>
 
                     </div>
                 </div>
@@ -1344,6 +1363,23 @@
                     <thead><tr><th>&#x7EBF;&#x8DEF;</th><th>&#x4EFB;&#x52A1;</th><th>&#x72B6;&#x6001;</th><th>&#x9636;&#x6BB5;</th><th>&#x6700;&#x8FD1;&#x66F4;&#x65B0;</th><th>&#x4E0B;&#x6B21;&#x91CD;&#x8BD5;</th><th>&#x9519;&#x8BEF;</th><th>操作</th></tr></thead>
                     <tbody id="taskCenterRows"><tr><td colspan="8" class="text-center text-muted">&#x6682;&#x65E0;&#x672C;&#x5730;&#x4EFB;&#x52A1;&#x8BB0;&#x5F55;</td></tr></tbody>
                 </table></div>
+                <nav class="d-flex flex-wrap align-items-center gap-2 mt-2" aria-label="任务列表分页">
+                    <button type="button" id="taskCenterFirst" class="btn btn-sm btn-outline-primary" disabled>首页</button>
+                    <button type="button" id="taskCenterPrev" class="btn btn-sm btn-outline-primary" disabled>上一页</button>
+                    <span id="taskCenterPageInfo" class="small text-muted" aria-live="polite"></span>
+                    <button type="button" id="taskCenterNext" class="btn btn-sm btn-outline-primary" disabled>下一页</button>
+                    <button type="button" id="taskCenterLast" class="btn btn-sm btn-outline-primary" disabled>末页</button>
+                </nav>
+                <div class="d-flex flex-wrap align-items-center justify-content-between gap-2 mt-2">
+                    <ul id="taskCenterPageNums" class="pagination pagination-sm mb-0 flex-wrap" aria-label="&#x9875;&#x7801;"></ul>
+                    <div class="d-flex align-items-center gap-2">
+                        <label for="taskCenterPageInput" class="small text-muted mb-0">&#x8DF3;&#x8F6C;&#x5230;&#x7B2C;</label>
+                        <input type="number" id="taskCenterPageInput" class="form-control form-control-sm text-center"
+                            style="width: 78px;" min="1" step="1" value="1" inputmode="numeric" aria-label="&#x9875;&#x7801;">
+                        <span class="small text-muted">&#x9875;</span>
+                        <button type="button" id="taskCenterPageGo" class="btn btn-sm btn-outline-primary">&#x8DF3;&#x8F6C;</button>
+                    </div>
+                </div>
                 <hr><h5>&#x5982;&#x4F55;&#x5728;&#x4E91;&#x7B14;&#x8BB0;&#x4E2D;&#x67E5;&#x72B6;&#x6001;</h5>
                 <ol class="small"><li>&#x5728;&#x4E91;&#x7B14;&#x8BB0;&#x6839;&#x76EE;&#x5F55;&#x5EFA;&#x4E00;&#x4E2A;&#x79C1;&#x6709;&#x6587;&#x4EF6;&#x5939;&#x300C;&#x4EFB;&#x52A1;&#x4E2D;&#x5FC3;&#x300D;&#xFF08;&#x4E0B;&#x65B9;&#x53EF;&#x7528;&#x201C;&#x4E91;&#x7B14;&#x8BB0;&#x201D;&#x9875;&#x9762;&#x65B0;&#x5EFA;&#xFF09;&#x3002;</li>
                     <li>&#x70B9;&#x4E0B;&#x9762;&#x6309;&#x94AE;&#x521B;&#x5EFA;&#x4E00;&#x6761;&#x300C;&#x67E5;&#x770B;&#x72B6;&#x6001;&#x300D;&#x8BF7;&#x6C42;&#xFF1B;&#x4E5F;&#x53EF;&#x5728;&#x5B98;&#x65B9;&#x4E91;&#x7B14;&#x8BB0; APP &#x624B;&#x52A8;&#x65B0;&#x5EFA;&#x540C;&#x540D;&#x7A7A;&#x767D;&#x7B14;&#x8BB0;&#x3002;</li>
@@ -1550,7 +1586,7 @@
 
                     <div class="container mb-3">
                         <h1 class="text-primary">更新日志</h1>
-<p><strong>2026-12-16</strong> · 本地任务详情增加逐页预览、设备布局模拟和图片质量提醒。手动 PDF 上传可先检查实际页图。</p>
+<p><strong>2027-01-01</strong> · 云笔记与任务中心列表分页、排序和批量全选刷新；专栏凭据绑定主登录，界面可读性优化。</p>
                         <p class="text-muted small mb-2">2026/10/18 起为本修改版的记录；2026/6 及更早为上游原始版本的记录。</p>
                         <div class="accordion" id="accordionExample"></div>
 
@@ -1783,20 +1819,20 @@
 
     <script src="DPlayer.min.js"></script>
     <script src="answer-view.js?v=2"></script>
-    <script src="exam-practice.js?v=2"></script>
+    <script src="exam-practice.js?v=3"></script>
     <script src="exam-submit-core.js?v=1"></script>
     <script src="exam-submit.js?v=4"></script>
 
     <script src="cloudnote-actions.js?v=2"></script>
-    <script src="index.js?v=31"></script>
+    <script src="index.js?v=37"></script>
     <script src="page-preview.js?v=2"></script>
-    <script src="task-center-ui.js?v=7"></script>
+    <script src="task-center-ui.js?v=10"></script>
     <script src="pdf-upload.js?v=19"></script>
     <script src="linspirer.js?v=2"></script>
-    <script src="batch_pick.js?v=7"></script>
+    <script src="batch_pick.js?v=9"></script>
     <script src="share_read.js?v=9"></script>
-    <script src="column_read.js?v=8"></script>
-<script src="column_batch.js?v=5"></script>
+    <script src="column_read.js?v=9"></script>
+<script src="column_batch.js?v=6"></script>
 
     <script>
         $("form .dropdown-item").click(function () {
@@ -2655,6 +2691,9 @@
             }
         })();
     </script>
+
+    <!-- ===== 外观/可读性覆盖层：只含样式，不改结构与逻辑 ===== -->
+    <link rel="stylesheet" href="ui-refresh.css?v=17">
 
 </body>
 

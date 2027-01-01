@@ -64,7 +64,7 @@ function markFailed(root, rows) {
     return count;
 }
 
-function buildStatus(root, now = Date.now(), limit = 200) {
+function buildStatus(root, now = Date.now()) {
     const byTask = new Map();
     const stateDir = path.join(root, 'state');
     let ledgers = [];
@@ -207,7 +207,7 @@ function buildStatus(root, now = Date.now(), limit = 200) {
             row.status = '待处理';
         }
     }
-    const tasks = [...byTask.values()].sort((a, b) => String(b.updatedAt).localeCompare(String(a.updatedAt))).slice(0, limit);
+    const tasks = [...byTask.values()].sort((a, b) => String(b.updatedAt).localeCompare(String(a.updatedAt)));
     const counts = { total: tasks.length, processing: 0, waiting: 0, failed: 0, uploaded: 0, queued: 0, skipped: 0 };
     for (const task of tasks) {
         if (task.status === '处理中') counts.processing++;
@@ -274,7 +274,7 @@ async function servePreview(res, root, url, action) {
     try {
         if (!validRoute(route) || !/^[a-f0-9]{12,32}$/.test(id || ''))
             return reply(400, { error: '任务号或线路无效' });
-        const row = buildStatus(root, Date.now(), Infinity).tasks.find(task => task.route === route && task.id === id);
+        const row = buildStatus(root).tasks.find(task => task.route === route && task.id === id);
         if (!row) return reply(404, { error: '找不到本机任务记录' });
         const pdf = localArtifact(root, 'output', route, `${id}.pdf`);
         const html = localArtifact(root, 'output', route, `${id}.html`);
@@ -371,7 +371,7 @@ function handle(req, res, root) {
     }
     try {
         if (mark) {
-            const row = buildStatus(root, Date.now(), Infinity).tasks.find(task =>
+            const row = buildStatus(root).tasks.find(task =>
                 task.route === url.searchParams.get('route') && task.id === url.searchParams.get('id'));
             if (!row || row.status === '已回传' || row.status === '处理中') {
                 res.writeHead(409);

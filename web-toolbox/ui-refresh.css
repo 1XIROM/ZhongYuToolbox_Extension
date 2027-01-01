@@ -1,0 +1,1208 @@
+/* ==========================================================================
+   ui-refresh.css —— index.html 专用「可读性 + 外观」覆盖层
+   --------------------------------------------------------------------------
+   只做视觉覆盖：不改任何 HTML 结构、id、class、onclick、data-* 属性，
+   因此 index.html / *.js 里的所有功能逻辑保持原样。
+   引入位置：index.html 的 </body> 之前（在页面内所有 <style> 之后），确保优先级。
+   ========================================================================== */
+
+:root {
+    /* 语义色：把 Minty 的浅青绿压深到满足正文对比度 */
+    --zy-accent: #0f766e;
+    --zy-accent-strong: #0b5f59;
+    --zy-accent-soft: #e4f4f1;
+    --zy-text: #1f2933;
+    --zy-text-muted: #55676f;
+    --zy-surface: #ffffff;
+    --zy-border: rgba(15, 23, 42, .12);
+    --zy-radius: 14px;
+    --zy-shadow: 0 10px 30px rgba(8, 30, 28, .18);
+    --zy-shadow-sm: 0 3px 12px rgba(8, 30, 28, .10);
+    --zy-font: "Microsoft YaHei UI", "Microsoft YaHei", "PingFang SC", "Hiragino Sans GB",
+        "Noto Sans CJK SC", "Source Han Sans SC", system-ui, -apple-system, "Segoe UI", sans-serif;
+}
+
+/* ---------- 1. 全局排版：中文优先字体 + 更松的行高 ---------- */
+body {
+    font-family: var(--zy-font);
+    font-size: 15.5px;
+    line-height: 1.7;
+    color: var(--zy-text);
+    -webkit-font-smoothing: antialiased;
+    text-rendering: optimizeLegibility;
+}
+
+h1, h2, h3, h4, h5, h6 {
+    font-family: var(--zy-font);
+    line-height: 1.35;
+    letter-spacing: .01em;
+}
+
+p, li, dd, dt, td, th, label, small, .small {
+    font-family: var(--zy-font);
+}
+
+::selection {
+    background: rgba(15, 118, 110, .22);
+}
+
+/* ---------- 2. 背景降噪：压暗 + 轻微虚化，让前景内容站得住 ---------- */
+#bg {
+    filter: brightness(38%) saturate(80%) blur(3px) !important;
+}
+
+body::after {
+    content: "";
+    position: fixed;
+    inset: 0;
+    z-index: -1;
+    pointer-events: none;
+    background:
+        radial-gradient(1100px 620px at 18% -10%, rgba(20, 184, 160, .20), transparent 62%),
+        linear-gradient(180deg, rgba(5, 30, 28, .42), rgba(5, 30, 28, .62));
+}
+
+/* ---------- 3. 顶部导航：深色渐变，白字清晰 ---------- */
+.navbar.bg-primary {
+    background: linear-gradient(90deg, #0b5f59 0%, #0f766e 50%, #14907f 100%) !important;
+    box-shadow: 0 2px 14px rgba(5, 30, 28, .35);
+}
+
+.navbar-brand {
+    font-weight: 700;
+    font-size: 1.15rem;
+    letter-spacing: .03em;
+    color: #fff !important;
+}
+
+.navbar-toggler {
+    border-color: rgba(255, 255, 255, .45);
+}
+
+.navbar-toggler:focus {
+    box-shadow: 0 0 0 .2rem rgba(255, 255, 255, .3);
+}
+
+/* ---------- 4. 侧边栏：实底 + 分组 + 图标，菜单一眼能扫完 ---------- */
+#sidebarMenu {
+    width: min(330px, 88vw);
+    background: #fff;
+    border-right: 1px solid var(--zy-border);
+    box-shadow: 0 20px 50px rgba(0, 0, 0, .35);
+}
+
+#sidebarMenu .offcanvas-header {
+    background: linear-gradient(90deg, #0b5f59, #14907f);
+    border-bottom: 1px solid rgba(255, 255, 255, .18);
+    padding: .9rem 1rem;
+}
+
+#sidebarMenu .offcanvas-title {
+    color: #fff;
+    font-weight: 700;
+    font-size: 1.05rem;
+    letter-spacing: .04em;
+}
+
+#sidebarMenu .offcanvas-header .btn-close {
+    filter: invert(1) grayscale(1) brightness(1.6);
+}
+
+#sidebarMenu .offcanvas-body {
+    padding: .5rem 0 1rem !important;
+    overflow-y: auto;
+}
+
+#sidebarMenu .nav-pills {
+    --bs-nav-pills-link-active-bg: var(--zy-accent);
+}
+
+#sidebarMenu .nav-link {
+    display: flex;
+    align-items: center;
+    gap: .6rem;
+    margin: .12rem .65rem;
+    padding: .58rem .8rem;
+    border-radius: 10px;
+    color: #24343a;
+    font-weight: 500;
+    font-size: .98rem;
+    transition: background-color .15s, color .15s, transform .15s;
+}
+
+#sidebarMenu .nav-link:hover {
+    background: var(--zy-accent-soft);
+    color: var(--zy-accent-strong);
+}
+
+#sidebarMenu .nav-link.active {
+    background: var(--zy-accent);
+    color: #fff !important;
+    font-weight: 700;
+    box-shadow: 0 3px 10px rgba(15, 118, 110, .32);
+}
+
+/* 分组标题（纯 CSS 注入，不新增 DOM） */
+#sidebarMenu .nav-item:nth-child(2)::before,
+#sidebarMenu .nav-item:nth-child(3)::before,
+#sidebarMenu .nav-item:nth-child(12)::before,
+#sidebarMenu .nav-item:nth-child(16)::before {
+    display: block;
+    margin: .9rem 1.45rem .3rem;
+    padding-bottom: .3rem;
+    border-bottom: 1px solid var(--zy-border);
+    font-size: .78rem;
+    font-weight: 700;
+    letter-spacing: .14em;
+    color: #7d9098;
+}
+
+#sidebarMenu .nav-item:nth-child(2)::before  { content: "账户"; }
+#sidebarMenu .nav-item:nth-child(3)::before  { content: "学习内容"; }
+#sidebarMenu .nav-item:nth-child(12)::before { content: "工具"; }
+#sidebarMenu .nav-item:nth-child(16)::before { content: "关于"; }
+
+/* 图标（纯 CSS 注入，不新增 DOM） */
+#sidebarMenu .nav-link::before {
+    flex: 0 0 1.35em;
+    font-size: 1.05rem;
+    line-height: 1;
+    text-align: center;
+}
+
+#sidebarMenu .nav-link[href="#Donate"]::before     { content: "💜"; }
+#sidebarMenu .nav-link[href="#Login"]::before      { content: "🔑"; }
+#sidebarMenu .nav-link[href="#picture"]::before    { content: "🖼️"; }
+#sidebarMenu .nav-link[href="#NoteDir"]::before    { content: "📓"; }
+#sidebarMenu .nav-link[href="#TaskCenter"]::before { content: "🗂️"; }
+#sidebarMenu .nav-link[href="#exam"]::before       { content: "📝"; }
+#sidebarMenu .nav-link[href="#ZXZL"]::before       { content: "📚"; }
+#sidebarMenu .nav-link[href="#CK"]::before         { content: "🧭"; }
+#sidebarMenu .nav-link[href="#Mistake"]::before    { content: "📕"; }
+#sidebarMenu .nav-link[href="#question"]::before   { content: "💬"; }
+#sidebarMenu .nav-link[href="#linspirer"]::before  { content: "🧩"; }
+#sidebarMenu .nav-link[href="#apps"]::before       { content: "⬇️"; }
+#sidebarMenu .nav-link[href="#lesson2"]::before    { content: "🎬"; }
+#sidebarMenu .nav-link[href="#advance"]::before    { content: "⚙️"; }
+#sidebarMenu .nav-link[href="#dev"]::before        { content: "🛠️"; }
+#sidebarMenu .nav-link[href="#Update"]::before     { content: "📄"; }
+
+/* ---------- 5. 内容区：统一成「白卡片」，告别半透明压字 ---------- */
+#myTabContent > .tab-pane > .container {
+    background: rgba(255, 255, 255, .97);
+    border: 1px solid var(--zy-border);
+    border-radius: var(--zy-radius);
+    box-shadow: var(--zy-shadow);
+    padding: 1.4rem 1.6rem 1.6rem;
+    margin-bottom: 2.5rem;
+}
+
+/* 原先散落各处的 rgba(255,255,255,0.8) 容器：外层已卡片化，这里就透明，避免双层卡片 */
+.list-group[style*="rgba(255,255,255,0.8)"] {
+    background: transparent !important;
+    border: 0;
+    box-shadow: none;
+}
+
+/* 表格本身带半透明底的，去掉重复底色，交给外层卡片 */
+.table[style*="rgba(255,255,255,0.8)"] {
+    background: transparent !important;
+}
+
+/* 动态生成的透明列表项（noteList / noteList2 / noteSearchList 等） */
+.list-group-item[style*="rgba(255,255,255,0)"] {
+    background: transparent !important;
+}
+
+.a-note {
+    padding-top: .8rem !important;
+    padding-bottom: .8rem !important;
+    border-bottom: 1px solid rgba(15, 23, 42, .07);
+}
+
+.a-note:hover,
+.list-group-item-action:hover {
+    background: rgba(15, 118, 110, .07) !important;
+}
+
+.list-group-item.active {
+    background-color: var(--zy-accent);
+    border-color: var(--zy-accent);
+}
+
+.note-name {
+    font-weight: 600;
+    color: var(--zy-text);
+}
+
+/* 云笔记「文件夹」视图的标题是 button.btn-link（index.js renderNotes），
+   Minty 的 .btn-link 是浅薄荷绿 #78c2ad，白底上几乎读不清 —— 压到深青 */
+#noteList .btn-link,
+#noteList .btn-link strong,
+#noteList2 .btn-link,
+#noteList2 .btn-link strong {
+    color: var(--zy-accent-strong);
+}
+
+#noteList .btn-link:hover,
+#noteList .btn-link:hover strong,
+#noteList2 .btn-link:hover,
+#noteList2 .btn-link:hover strong {
+    color: #084c47;
+}
+
+#noteList .btn-link:focus-visible,
+#noteList2 .btn-link:focus-visible {
+    outline: 2px solid #14907f;
+    outline-offset: 2px;
+    border-radius: 6px;
+}
+
+/* ---------- 6. 标题与强调色：把浅青绿换成可读的深青 ---------- */
+.text-primary {
+    color: var(--zy-accent) !important;
+}
+
+#myTabContent h1.text-primary,
+#myTabContent h2.text-primary,
+#myTabContent h3.text-primary {
+    font-weight: 700;
+    padding-bottom: .35rem;
+    border-bottom: 2px solid rgba(15, 118, 110, .18);
+    margin-bottom: .9rem;
+}
+
+#myTabContent .text-muted,
+#myTabContent .form-text {
+    color: var(--zy-text-muted) !important;
+}
+
+#myTabContent a:not(.btn):not(.nav-link):not(.list-group-item):not(.dropdown-item):not(.down) {
+    color: var(--zy-accent-strong);
+    text-underline-offset: 3px;
+}
+
+/* 「点此反馈」这类胶囊链接保持自己的白字蓝底 */
+a.down,
+a.down:hover,
+a.down:focus {
+    color: #fff !important;
+    text-decoration: none;
+}
+
+#myTabContent code {
+    background: rgba(15, 118, 110, .09);
+    color: #0b5f59;
+    padding: .1em .38em;
+    border-radius: 5px;
+    font-size: .9em;
+}
+
+/* ---------- 7. 卡片 / 表格 / 表单 / 按钮 ---------- */
+.card {
+    border: 1px solid var(--zy-border);
+    border-radius: var(--zy-radius);
+    box-shadow: var(--zy-shadow-sm);
+}
+
+.card-header {
+    font-weight: 700;
+    letter-spacing: .02em;
+    padding: .8rem 1.1rem;
+}
+
+.card-header.bg-primary {
+    background: linear-gradient(90deg, #0b5f59, #14907f) !important;
+    border-bottom: none;
+}
+
+.card-header.bg-success {
+    background: linear-gradient(90deg, #1a7f4b, #2ba35f) !important;
+    border-bottom: none;
+}
+
+.card-body {
+    padding: 1.15rem 1.25rem;
+}
+
+.table {
+    --bs-table-striped-bg: rgba(15, 118, 110, .05);
+    --bs-table-hover-bg: rgba(15, 118, 110, .08);
+    margin-bottom: 1rem;
+}
+
+.table thead th {
+    font-weight: 700;
+    color: #33454c;
+    white-space: nowrap;
+    border-bottom: 2px solid rgba(15, 23, 42, .16);
+    background: rgba(15, 23, 42, .03);
+}
+
+.table tbody td {
+    vertical-align: middle;
+}
+
+.table-hover tbody tr:hover {
+    background-color: rgba(15, 118, 110, .07);
+}
+
+/* Minty 的 .table-primary 是「薄荷绿底 + 白字」，正文里读不清；改成浅底深字 */
+.table-primary,
+.table > tbody > tr.table-primary > td,
+.table > tbody > tr.table-primary > th {
+    --bs-table-bg: #eaf6f3;
+    --bs-table-striped-bg: #e3f2ee;
+    --bs-table-hover-bg: #d9eeea;
+    --bs-table-color: var(--zy-text);
+    --bs-table-striped-color: var(--zy-text);
+    --bs-table-hover-color: var(--zy-text);
+    color: var(--zy-text) !important;
+    border-color: rgba(15, 118, 110, .16);
+}
+
+.table > tbody > tr.table-primary > th[scope="row"] {
+    font-weight: 700;
+    color: #0b5f59;
+}
+
+.form-label,
+label:not(.btn):not(.form-check-label):not(.input-group-text) {
+    font-weight: 600;
+    color: #33454c;
+}
+
+.form-control,
+.form-select {
+    border-radius: 10px;
+    border-color: #c4d2cf;
+    color: var(--zy-text);
+    padding: .5rem .8rem;
+}
+
+.form-control:focus,
+.form-select:focus {
+    border-color: #14907f;
+    box-shadow: 0 0 0 .2rem rgba(20, 144, 127, .18);
+}
+
+.form-control::placeholder {
+    color: #93a3a8;
+}
+
+.input-group-text {
+    background: #eef4f3;
+    border-color: #c4d2cf;
+    color: #42565d;
+    font-weight: 600;
+}
+
+.btn {
+    border-radius: 10px;
+    font-weight: 600;
+    letter-spacing: .01em;
+}
+
+.btn-primary {
+    background-color: var(--zy-accent);
+    border-color: var(--zy-accent);
+    color: #fff;
+}
+
+.btn-primary:hover,
+.btn-primary:focus {
+    background-color: var(--zy-accent-strong);
+    border-color: var(--zy-accent-strong);
+}
+
+.btn-outline-primary {
+    color: var(--zy-accent);
+    border-color: var(--zy-accent);
+}
+
+.btn-outline-primary:hover,
+.btn-outline-primary:focus {
+    background-color: var(--zy-accent);
+    border-color: var(--zy-accent);
+    color: #fff;
+}
+
+.btn-lg {
+    padding: .7rem 1.2rem;
+}
+
+/* Minty 的 secondary 是粉色、info 是浅青，白字对比度都不够；统一压深 */
+.btn-secondary {
+    background-color: #5b6b73;
+    border-color: #5b6b73;
+    color: #fff;
+}
+
+.btn-secondary:hover,
+.btn-secondary:focus {
+    background-color: #46555c;
+    border-color: #46555c;
+    color: #fff;
+}
+
+.btn-outline-secondary {
+    color: #4a5d64;
+    border-color: #9fb0b5;
+}
+
+.btn-outline-secondary:hover,
+.btn-outline-secondary:focus {
+    background-color: #5b6b73;
+    border-color: #5b6b73;
+    color: #fff;
+}
+
+.btn-info {
+    background-color: #0e7490;
+    border-color: #0e7490;
+    color: #fff;
+}
+
+.btn-info:hover,
+.btn-info:focus {
+    background-color: #0b5c73;
+    border-color: #0b5c73;
+    color: #fff;
+}
+
+.btn-outline-info {
+    color: #0e7490;
+    border-color: #0e7490;
+}
+
+.btn-outline-info:hover,
+.btn-outline-info:focus {
+    background-color: #0e7490;
+    border-color: #0e7490;
+    color: #fff;
+}
+
+.btn-success {
+    background-color: #15803d;
+    border-color: #15803d;
+    color: #fff;
+}
+
+.btn-success:hover,
+.btn-success:focus {
+    background-color: #116632;
+    border-color: #116632;
+    color: #fff;
+}
+
+.btn-outline-success {
+    color: #15803d;
+    border-color: #15803d;
+}
+
+.btn-outline-success:hover,
+.btn-outline-success:focus {
+    background-color: #15803d;
+    border-color: #15803d;
+    color: #fff;
+}
+
+.btn-warning {
+    background-color: #b45309;
+    border-color: #b45309;
+    color: #fff;
+}
+
+.btn-outline-warning {
+    color: #92400e;
+    border-color: #b45309;
+}
+
+.btn-outline-warning:hover,
+.btn-outline-warning:focus {
+    background-color: #b45309;
+    border-color: #b45309;
+    color: #fff;
+}
+
+.btn-danger {
+    background-color: #b91c1c;
+    border-color: #b91c1c;
+}
+
+.btn-outline-danger {
+    color: #b91c1c;
+    border-color: #b91c1c;
+}
+
+.btn-outline-danger:hover,
+.btn-outline-danger:focus {
+    background-color: #b91c1c;
+    border-color: #b91c1c;
+    color: #fff;
+}
+
+/* 禁用态：别用高饱和色蒙人 */
+.btn:disabled,
+.btn.disabled {
+    opacity: .55;
+}
+
+.badge {
+    font-weight: 600;
+    letter-spacing: .02em;
+    padding: .42em .7em;
+}
+
+/* Minty 的徽章底色偏浅，白字读不清；统一压深 */
+.badge.bg-danger,
+.badge.bg-warning {
+    color: #fff;
+}
+
+.badge.bg-danger {
+    background-color: #b91c1c !important;
+}
+
+.badge.bg-warning.text-dark {
+    background-color: #fde68a !important;
+    color: #5c3d00 !important;
+}
+
+.badge.bg-info.text-dark {
+    background-color: #cffafe !important;
+    color: #0b4a5c !important;
+}
+
+.badge.bg-secondary {
+    background-color: #5b6b73 !important;
+}
+
+.badge.bg-primary {
+    background-color: var(--zy-accent) !important;
+}
+
+.badge.bg-success {
+    background-color: #15803d !important;
+}
+
+.progress {
+    border-radius: 999px;
+    background: rgba(15, 23, 42, .08);
+}
+
+.progress-bar {
+    background-color: var(--zy-accent);
+}
+
+.alert {
+    border-radius: 12px;
+    border-width: 1px;
+    line-height: 1.7;
+}
+
+/* Minty 的警告/危险是「浅底白字」，对比度不及格；改成浅底深字 */
+.alert-warning {
+    color: #5c3d00 !important;
+    background-color: #fff4d6 !important;
+    border-color: #f5d98b !important;
+}
+
+.alert-danger {
+    color: #7a1c10 !important;
+    background-color: #ffe5de !important;
+    border-color: #f7b9aa !important;
+}
+
+.alert-success {
+    color: #0d4a26 !important;
+    background-color: #e2f5e9 !important;
+    border-color: #a8dcbc !important;
+}
+
+.alert-info {
+    color: #0b4a5c !important;
+    background-color: #e1f3f8 !important;
+    border-color: #a9d8e6 !important;
+}
+
+.alert-light {
+    color: var(--zy-text) !important;
+    background-color: #f5f8f8 !important;
+    border-color: var(--zy-border) !important;
+}
+
+.alert .alert-heading,
+.alert h4,
+.alert h5,
+.alert h6 {
+    color: inherit;
+    font-weight: 700;
+}
+
+.alert .btn-close {
+    filter: none;
+}
+
+.breadcrumb {
+    background: rgba(15, 23, 42, .04);
+    border-radius: 10px;
+    padding: .55rem .9rem;
+    margin-bottom: .8rem;
+    font-size: .95rem;
+}
+
+.breadcrumb-item,
+.breadcrumb-item.active {
+    color: var(--zy-text) !important;
+    font-weight: 600;
+}
+
+.breadcrumb-item + .breadcrumb-item::before {
+    color: #93a3a8;
+}
+
+.breadcrumb-item a {
+    color: var(--zy-accent-strong);
+    text-decoration: none;
+}
+
+.breadcrumb-item a:hover {
+    text-decoration: underline;
+}
+
+.nav-tabs {
+    border-bottom-color: rgba(15, 23, 42, .14);
+    gap: .15rem;
+}
+
+.nav-tabs .nav-link {
+    border-radius: 10px 10px 0 0;
+    font-weight: 600;
+    color: #4a5d64;
+}
+
+.nav-tabs .nav-link.active {
+    color: var(--zy-accent-strong);
+    border-bottom-color: #fff;
+    background: #fff;
+}
+
+details.adv-filter {
+    border-color: var(--zy-border) !important;
+    background: #fff !important;
+    border-radius: 12px !important;
+}
+
+details.adv-filter > summary {
+    background: linear-gradient(135deg, #f3f8f7, #e7efee) !important;
+    color: #33454c !important;
+}
+
+.modal-content {
+    border-radius: var(--zy-radius);
+    border: 1px solid var(--zy-border);
+    box-shadow: 0 24px 60px rgba(0, 0, 0, .35);
+}
+
+.modal-header {
+    border-bottom-color: var(--zy-border);
+}
+
+.accordion-button:not(.collapsed) {
+    background: var(--zy-accent-soft);
+    color: var(--zy-accent-strong);
+    font-weight: 600;
+}
+
+/* ---------- 8. 焦点可见 / 滚动条 / 小屏 ---------- */
+/* 任务中心原本用蓝色标题，统一到全站深青 */
+#TaskCenter h2 {
+    color: var(--zy-accent) !important;
+}
+
+#TaskCenter .btn-outline-primary {
+    color: var(--zy-accent);
+    border-color: var(--zy-accent);
+}
+
+#TaskCenter .btn-outline-primary:hover {
+    color: #fff;
+    background-color: var(--zy-accent);
+}
+
+/* 筛选框与「刷新」按钮：别被 flex 挤成竖排、也别把按钮挤出容器 */
+#TaskCenter .form-select,
+#TaskCenter .btn {
+    white-space: nowrap;
+}
+
+#TaskCenter .form-select {
+    flex: 0 1 auto;
+    min-width: 0;
+    max-width: 100%;
+}
+
+#TaskCenter .btn {
+    flex: 0 0 auto;
+}
+
+/* 标题行右侧那组（筛选 + 刷新）允许换行，窄屏时整体掉到下一行而不是被裁 */
+#TaskCenter .container > .d-flex.flex-wrap:first-child > .d-flex {
+    flex-wrap: wrap;
+    max-width: 100%;
+}
+
+/* ---------- 9. 任务中心表格：窄屏改堆叠卡片，避免右侧列被裁掉 ----------
+   原页面在 <768px 时给表格写死 min-width:900px，8 列必然溢出，
+   右侧「状态 / 阶段 / 最近更新 / 下次重试 / 错误 / 操作」被 .table-responsive
+   裁掉，只能横向滚动才看得到 —— 窄窗口下等于内容丢失。
+   这里改成每行一张卡片、每格「标签 : 值」上下排布，全部内容可见，无需横滚。
+   纯 CSS：列名用 td:nth-child(n)::before 注入，不新增任何 DOM。          */
+@media (max-width: 1199.98px) {
+    #TaskCenter .table-responsive {
+        overflow-x: visible;
+    }
+
+    #TaskCenter .table {
+        min-width: 0;
+        width: 100%;
+        display: block;
+        --bs-table-striped-bg: transparent;
+        --bs-table-hover-bg: transparent;
+    }
+
+    /* 表头只在视觉上隐藏，仍保留给读屏软件 */
+    #TaskCenter .table thead {
+        position: absolute;
+        width: 1px;
+        height: 1px;
+        padding: 0;
+        margin: -1px;
+        overflow: hidden;
+        clip: rect(0, 0, 0, 0);
+        white-space: nowrap;
+        border: 0;
+    }
+
+    #TaskCenter .table tbody {
+        display: block;
+        width: 100%;
+    }
+
+    #TaskCenter .table tbody tr {
+        display: block;
+        width: 100%;
+        margin-bottom: .85rem;
+        padding: .35rem 0;
+        background: #fff;
+        border: 1px solid rgba(15, 23, 42, .14);
+        border-radius: 12px;
+        box-shadow: 0 2px 8px rgba(8, 30, 28, .08);
+    }
+
+    #TaskCenter .table tbody td {
+        display: flex;
+        align-items: flex-start;
+        justify-content: space-between;
+        gap: 1rem;
+        width: 100%;
+        min-width: 0;
+        max-width: none;
+        padding: .5rem .85rem;
+        border: 0;
+        border-bottom: 1px solid rgba(15, 23, 42, .08);
+        white-space: normal;
+        overflow-wrap: anywhere;
+        text-align: right;
+    }
+
+    #TaskCenter .table tbody td:last-child {
+        border-bottom: 0;
+        flex-wrap: wrap;
+        justify-content: flex-end;
+        gap: .4rem;
+    }
+
+    #TaskCenter .table tbody td::before {
+        flex: 0 0 auto;
+        font-weight: 700;
+        color: #33454c;
+        text-align: left;
+    }
+
+    #TaskCenter .table tbody td:nth-child(1)::before { content: "线路"; }
+    #TaskCenter .table tbody td:nth-child(2)::before { content: "任务"; }
+    #TaskCenter .table tbody td:nth-child(3)::before { content: "状态"; }
+    #TaskCenter .table tbody td:nth-child(4)::before { content: "阶段"; }
+    #TaskCenter .table tbody td:nth-child(5)::before { content: "最近更新"; }
+    #TaskCenter .table tbody td:nth-child(6)::before { content: "下次重试"; }
+    #TaskCenter .table tbody td:nth-child(7)::before { content: "错误"; }
+    #TaskCenter .table tbody td:nth-child(8)::before { content: "操作"; }
+
+    /* 空状态那一格是 colspan=8，不要套「标签 : 值」排布 */
+    #TaskCenter .table tbody td[colspan] {
+        display: block;
+        text-align: center;
+        border-bottom: 0;
+    }
+
+    #TaskCenter .table tbody td[colspan]::before {
+        content: none;
+    }
+
+    #TaskCenter .table tbody td .btn {
+        margin: 0 !important;
+    }
+}
+
+a:focus-visible,
+button:focus-visible,
+input:focus-visible,
+select:focus-visible,
+textarea:focus-visible,
+[tabindex]:focus-visible {
+    outline: 2px solid #14907f;
+    outline-offset: 2px;
+}
+
+/* ---------- 10. 消除卡片顶部的重复留白 ----------
+   旧布局里卡片没有内边距，页面用 mt-5 / mt-3 和孤立的 <br /> 手动撑开间距。
+   现在卡片自带 1.4rem 内边距，这些占位就叠成了顶部一大块空白（图库、云笔记、
+   开发工具、领创等页面都有）。这里统一收掉，不动 HTML。
+   注意：只清「第一个子元素」的顶部间距，元素之间的正常间隔保持不变。          */
+
+/* 外层卡片与导航条之间：mt-5（3rem）压到适度 */
+#myTabContent > .tab-pane > .container {
+    margin-top: 1.25rem !important;
+}
+
+/* 卡片里第一个元素：不再额外顶开 */
+#myTabContent > .tab-pane > .container > *:first-child,
+#myTabContent .tab-content > .tab-pane > *:first-child {
+    margin-top: 0 !important;
+}
+
+/* 开头孤立的 <br />：纯占位，直接隐藏。
+   只针对 .container 的首元素（那 4 处旧布局占位）；
+   说明段落 <p> 里「文本后的换行」不是首元素，不受影响。 */
+#myTabContent .container > br:first-child {
+    display: none;
+}
+
+/* 卡片内首个标题：顶部不再叠加间距 */
+#myTabContent > .tab-pane > .container > h1:first-child,
+#myTabContent > .tab-pane > .container > h2:first-child {
+    margin-top: 0;
+}
+
+::-webkit-scrollbar {
+    width: 10px;
+    height: 10px;
+}
+
+::-webkit-scrollbar-thumb {
+    background: rgba(15, 23, 42, .25);
+    border-radius: 999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+    background: rgba(15, 23, 42, .4);
+}
+
+@media (max-width: 767.98px) {
+    body {
+        font-size: 15px;
+    }
+
+    #myTabContent > .tab-pane > .container {
+        padding: 1rem 1rem 1.2rem;
+        border-radius: 12px;
+    }
+
+    #myTabContent h1.text-primary,
+    #myTabContent h2.text-primary {
+        font-size: 1.55rem;
+    }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    * {
+        animation-duration: .001ms !important;
+        transition-duration: .001ms !important;
+    }
+}
+
+/* ---------- 11. 云笔记「文件夹」列表：扁平长表 -> 卡片行 ---------- */
+/* 原来是 list-group-flush：没有圆角和左右边框，行与行只靠一条细线分开，
+   再加上每行右侧都挂一个一模一样的深灰「文件夹」徽标，整页又扁又闷。
+   这里只改视觉，不动 renderNotes() 生成的 DOM 结构。 */
+#noteList {
+    gap: .55rem;
+}
+
+#noteList > .list-group-item {
+    border: 1px solid var(--zy-border);
+    border-radius: 12px;
+    padding: .8rem 1rem;
+    background: var(--zy-surface);
+    box-shadow: 0 1px 2px rgba(8, 30, 28, .05);
+    transition: border-color .16s ease, box-shadow .16s ease, transform .16s ease;
+}
+
+#noteList > .list-group-item:hover {
+    border-color: rgba(15, 118, 110, .38);
+    box-shadow: var(--zy-shadow-sm);
+    transform: translateY(-1px);
+}
+
+/* 图标：原来 20px 裸图贴在文字旁，显得零碎；给一个圆角底板托一下 */
+#noteList > .list-group-item img[src$="folder.svg"] {
+    width: 38px;
+    height: 38px;
+    padding: 7px;
+    box-sizing: border-box;
+    border-radius: 11px;
+    background: #fdf2d6;
+    flex: 0 0 auto;
+}
+
+#noteList > .list-group-item img[src$="note.svg"] {
+    width: 38px;
+    height: 38px;
+    padding: 7px;
+    box-sizing: border-box;
+    border-radius: 11px;
+    background: var(--zy-accent-soft);
+    flex: 0 0 auto;
+}
+
+/* 标题与时间拉开层级 */
+#noteList .btn-link {
+    min-width: 0;
+}
+
+#noteList .btn-link strong {
+    font-size: 1.02rem;
+    font-weight: 600;
+    line-height: 1.45;
+    letter-spacing: .01em;
+}
+
+#noteList .btn-link small {
+    font-size: .82rem;
+    color: var(--zy-text-muted);
+    margin-top: .12rem;
+}
+
+/* 类型徽标：原来 bg-secondary 是实心深灰、bg-primary 是实心深青，
+   在每行重复出现非常抢眼。改成同色系淡底描边，只做提示不抢戏。 */
+#noteList > .list-group-item > .badge {
+    font-size: .78rem;
+    font-weight: 500;
+    padding: .3em .75em;
+    border-radius: 999px;
+    border: 1px solid transparent;
+    letter-spacing: .03em;
+}
+
+#noteList > .list-group-item > .badge.bg-secondary {
+    color: #8a5a00;
+    background: rgba(255, 176, 46, .14) !important;
+    border-color: rgba(255, 176, 46, .42);
+}
+
+#noteList > .list-group-item > .badge.bg-primary {
+    color: var(--zy-accent-strong);
+    background: var(--zy-accent-soft) !important;
+    border-color: rgba(15, 118, 110, .32);
+}
+
+/* 面包屑：原来是一整条灰底，和下面的列表糊在一起 */
+#dir .breadcrumb {
+    background: transparent;
+    padding: 0;
+    margin-bottom: .6rem;
+    font-size: .92rem;
+}
+
+#dir .breadcrumb-item + .breadcrumb-item::before {
+    color: rgba(15, 23, 42, .35);
+}
+
+/* ---------- 12. 任务中心页码条 ---------- */
+/* Minty 的 .page-item.active 是粉红底，和整页深青不搭；这里统一到主色。 */
+#taskCenterPageNums {
+    gap: .25rem;
+    row-gap: .35rem;
+}
+
+#taskCenterPageNums .page-link {
+    min-width: 2.3rem;
+    text-align: center;
+    border-radius: 8px;
+    color: var(--zy-accent-strong);
+    border-color: var(--zy-border);
+    background: var(--zy-surface);
+    font-variant-numeric: tabular-nums;
+}
+
+#taskCenterPageNums .page-link:hover {
+    background: var(--zy-accent-soft);
+    color: var(--zy-accent-strong);
+}
+
+#taskCenterPageNums .page-item.active .page-link {
+    background: var(--zy-accent);
+    border-color: var(--zy-accent);
+    color: #fff;
+    font-weight: 600;
+}
+
+#taskCenterPageNums .page-item.disabled .page-link {
+    color: rgba(15, 23, 42, .38);
+    background: transparent;
+    border-color: transparent;
+}
+
+/* ---------- 13. 云笔记排序与页码条 ---------- */
+/* 与任务中心的页码条同一套观感；排序下拉也要压到主色描边。 */
+#notePagerNums {
+    gap: .25rem;
+    row-gap: .35rem;
+}
+
+#notePagerNums .page-link {
+    min-width: 2.3rem;
+    text-align: center;
+    border-radius: 8px;
+    color: var(--zy-accent-strong);
+    border-color: var(--zy-border);
+    background: var(--zy-surface);
+    font-variant-numeric: tabular-nums;
+}
+
+#notePagerNums .page-link:hover {
+    background: var(--zy-accent-soft);
+    color: var(--zy-accent-strong);
+}
+
+#notePagerNums .page-item.active .page-link {
+    background: var(--zy-accent);
+    border-color: var(--zy-accent);
+    color: #fff;
+    font-weight: 600;
+}
+
+#notePagerNums .page-item.disabled .page-link {
+    color: rgba(15, 23, 42, .38);
+    background: transparent;
+    border-color: transparent;
+}
+
+/* 排序下拉：Minty 的 form-select 边框偏浅，和整页深青不搭 */
+#noteSort {
+    border-color: var(--zy-border);
+    color: var(--zy-accent-strong);
+    font-weight: 500;
+    padding-right: 2rem;
+    /* 最长选项「修改时间（从新到旧）」约 13 个字，
+       宽度不够会把方向说明截断，而这正是排序信息 */
+    min-width: 13.5rem;
+}
+
+#noteSort:focus {
+    border-color: var(--zy-accent);
+    box-shadow: 0 0 0 .2rem rgba(15, 118, 110, .16);
+}
+
+/* 窄屏下把排序下拉推到整行，避免和「新建文件夹」挤成一团 */
+@media (max-width: 575.98px) {
+    #dir .d-flex.flex-wrap > .me-auto {
+        width: 100%;
+        margin-right: 0 !important;
+    }
+
+    #noteSort {
+        flex: 1 1 auto;
+    }
+}
+
+/* ---------- 14. 「全部笔记」行内时间与页码条 ---------- */
+/* 与文件夹视图、任务中心同一套观感：页码统一到深青主色，替代 Minty 的粉红 active。 */
+#noteAllPageNums {
+    gap: .25rem;
+    row-gap: .35rem;
+}
+
+#noteAllPageNums .page-link {
+    min-width: 2.3rem;
+    text-align: center;
+    border-radius: 8px;
+    color: var(--zy-accent-strong);
+    border-color: var(--zy-border);
+    background: var(--zy-surface);
+    font-variant-numeric: tabular-nums;
+}
+
+#noteAllPageNums .page-link:hover {
+    background: var(--zy-accent-soft);
+    color: var(--zy-accent-strong);
+}
+
+#noteAllPageNums .page-item.active .page-link {
+    background: var(--zy-accent);
+    border-color: var(--zy-accent);
+    color: #fff;
+    font-weight: 600;
+}
+
+#noteAllPageNums .page-item.disabled .page-link {
+    color: rgba(15, 23, 42, .38);
+    background: transparent;
+    border-color: transparent;
+}
+
+/* 行内两个时间：创建时间淡化做层级，修改时间保持正文色；等宽数字避免跳动 */
+#noteList2 .a-note small {
+    font-variant-numeric: tabular-nums;
+    font-size: .84rem;
+}
+
+#noteList2 .a-note small.text-muted {
+    color: var(--zy-text-muted) !important;
+}
+
+/* 分页条在 list-group 里，去掉继承来的边框与内边距干扰 */
+#noteAllPager {
+    border-top: 1px solid rgba(15, 23, 42, .07);
+    padding-top: .85rem;
+}
+
+/* ---------- 批量选择：勾选框放大到可点尺寸 ---------- */
+/* 默认 13px 的原生勾选框在高分屏上几乎点不中，这里统一放大。 */
+#noteList input.bp-cb,
+#noteList2 input.bp-cb,
+.bp-toolbar input.bp-all {
+    width: 20px;
+    height: 20px;
+    min-width: 20px;
+    margin: 0;
+    cursor: pointer;
+    accent-color: var(--zy-accent);
+    flex: 0 0 auto;
+}
+
+/* 勾选框与标题之间留出呼吸空间，文件夹视图行首尤其需要 */
+#noteList .list-group-item > input.bp-cb {
+    margin-right: .6rem !important;
+}
+
+#noteList2 .a-note input.bp-cb {
+    margin-right: .6rem !important;
+}
+
+/* 「全选本页」处于部分选中时，用横线而不是对勾，语义更准确 */
+.bp-toolbar input.bp-all:indeterminate {
+    opacity: .75;
+}

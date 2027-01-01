@@ -29,8 +29,16 @@
     gallery: { normal: new Map(), recycle: new Map() }, // url -> {name}
     notes: new Map(),                                    // fileId -> {name}
     chapters: new Map(),                                 // catalogId -> {title}
+    // Shift 范围选择的锚点：按容器分别记（文件夹视图 / 全部笔记视图互不干扰）
+    noteAnchor: {},
+    selectionVersion: 0,
     busy: false
   };
+
+  // 勾选框统一尺寸：默认 13px 在高分屏上几乎点不中，这里放大到 20px。
+  // 写在 batch_pick.js 里而不是 ui-refresh.css，是因为修改版源（ZhongYuToolbox-main）
+  // 不引入 ui-refresh.css，两边要拿到同一套尺寸。
+  const CB_STYLE = 'width:20px;height:20px;min-width:20px;flex:0 0 auto;cursor:pointer;';
 
   // ============================ 小工具 ============================
   const $id = (id) => document.getElementById(id);
@@ -255,16 +263,21 @@
   }
 
   // ============================ UI 构件 ============================
-  function makeToolbar(id, label) {
+  function makeToolbar(id, opts) {
     const bar = document.createElement('div');
     bar.id = id;
     bar.className = 'bp-toolbar d-flex flex-wrap align-items-center gap-2 my-2';
     bar.style.cssText = 'padding:6px 8px;background:#f8f9fa;border:1px solid #e9ecef;border-radius:8px;';
+    // opts.folderAll：只有云笔记「文件夹」视图才有的按钮（当前目录跨页全选）
+    const folderAll = opts && opts.folderAll
+      ? `<button type="button" class="btn btn-sm btn-outline-secondary bp-folder-all" title="选中本文件夹及各级子文件夹中的所有笔记和文件夹（含其他分页）">全选本文件夹（含子文件夹）</button>`
+      : '';
     bar.innerHTML = `
-      <label class="form-check-label mb-0 me-1" style="font-size:13px;cursor:pointer;">
-        <input type="checkbox" class="bp-all" style="cursor:pointer;"> 全选本页
+      <label class="form-check-label mb-0 me-1 d-flex align-items-center gap-1" style="font-size:13px;cursor:pointer;">
+        <input type="checkbox" class="bp-all" style="${CB_STYLE}"> 全选本页
       </label>
-      <button type="button" class="btn btn-sm btn-outline-secondary bp-all-pages" title="遍历所有分页后全选">全选全部</button>
+      ${folderAll}
+      <button type="button" class="btn btn-sm btn-outline-secondary bp-all-pages" title="跨所有文件夹，选中账号下全部笔记">全选全部</button>
       <button type="button" class="btn btn-sm btn-outline-secondary bp-clear">清空</button>
       <span class="badge bg-secondary bp-count">已选 0</span>
       <button type="button" class="btn btn-sm btn-primary bp-download">一键下载</button>`;
@@ -565,7 +578,7 @@
       throw lastErr || new Error('无法获取笔记资源');
     },
 
-    /** 从列表项 onclick 里抠出 fileId 与名称 */
+    /** 从列表项 onclick 里抠出 fileId 与名称（旧模板兜底） */
     parseNoteRow(a) {
       const onclick = a.getAttribute('onclick') || '';
       const m = onclick.match(/noteDownload\('([^']+)'\s*,\s*'([^']*)'\)/);
@@ -573,125 +586,364 @@
       return null;
     },
 
-    decorateNoteList2() {
-      const box = $id('noteList2');
-      if (!box) return;
-      NOTES.ensureToolbar('bp-bar-notes2', box, 'noteList2');
+    /** 取行上的笔记信息：优先 data-*（index.js 现在统一写这三个属性），兼容旧的 onclick 写法 */
+    rowInfo(row) {
+      const fileId = row.dataset.fileId || '';
+      if (fileId) {
+        return { fileId: fileId, name: row.dataset.fileName || '', type: row.dataset.noteType || '' };
+      }
+      const parsed = NOTES.parseNoteRow(row);
+      if (parsed) return { fileId: parsed.fileId, name: parsed.name, type: '1' };
+      return null;
+    },
 
-      Array.from(box.querySelectorAll('a.a-note')).forEach(a => {
-        if (a.querySelector('input.bp-cb')) return;
-        const info = NOTES.parseNoteRow(a);
+    /**
+     * 当前容器里的可勾选行，保持 DOM 顺序。
+     * 文件夹行也纳入：Shift/Ctrl 选择对文件夹和笔记一视同仁，
+     * 下载时再把选中的文件夹递归展开成笔记。
+     * 注意必须排除 INPUT：注入的勾选框自己就带 data-file-id，不排掉会把它当成一行。
+     */
+    rowsOf(box) {
+      if (!box) return [];
+      return Array.from(box.querySelectorAll('[data-file-id], a.a-note'))
+        .filter(row => row.tagName !== 'INPUT' && !!NOTES.rowInfo(row));
+    },
+
+    setNote(on, fileId, name, type) {
+      S.selectionVersion++;
+      const id = String(fileId);
+      if (on) S.notes.set(id, { ...S.notes.get(id), name: name || '', type: String(type == null ? '1' : type) });
+      else S.notes.delete(id);
+    },
+
+    /** 勾选框的落状态只有这一处：同时写 checked 与 __bpOn（点击处理靠 __bpOn 判断目标态） */
+    markCb(cb, on) {
+      if (!cb) return;
+      cb.checked = !!on;
+      cb.__bpOn = !!on;
+    },
+
+    /** 把一行置为选中/取消，并同步勾选框与 S.notes */
+    applyRow(row, on) {
+      const info = NOTES.rowInfo(row);
+      NOTES.markCb(row.querySelector('input.bp-cb'), on);
+      if (info) NOTES.setNote(on, info.fileId, info.name, info.type);
+    },
+
+    /** Shift 范围选择：把 [from, to] 之间的行统一置为 on */
+    applyRange(rows, from, to, on) {
+      const a = Math.min(from, to), b = Math.max(from, to);
+      for (let i = a; i <= b; i++) if (rows[i]) NOTES.applyRow(rows[i], on);
+    },
+
+    /** 按 S.notes 回填两个容器里所有勾选框（翻页/换目录/全选后都要跑一次） */
+    syncBoxes() {
+      document.querySelectorAll('#noteList input.bp-cb, #noteList2 input.bp-cb').forEach(cb => {
+        NOTES.markCb(cb, S.notes.has(String(cb.dataset.fileId)));
+      });
+    },
+
+    /** 「全选本页」勾选框要反映当前页真实状态（三态：不选 / 部分 / 全选） */
+    syncBar(bar, box) {
+      if (!bar || !box) return;
+      const all = bar.querySelector('.bp-all');
+      if (!all) return;
+      const rows = NOTES.rowsOf(box);
+      let on = 0;
+      rows.forEach(r => { const cb = r.querySelector('input.bp-cb'); if (cb && cb.__bpOn) on++; });
+      all.checked = rows.length > 0 && on === rows.length;
+      all.indeterminate = on > 0 && on < rows.length;
+    },
+
+    syncBars() {
+      NOTES.syncBar($id('bp-bar-notes1'), $id('noteList'));
+      NOTES.syncBar($id('bp-bar-notes2'), $id('noteList2'));
+    },
+
+    /** 当前可见的笔记容器（「文件夹」与「全部笔记」两个 tab 互斥） */
+    visibleBox() {
+      const list = [$id('noteList'), $id('noteList2')];
+      for (const box of list) {
+        if (!box) continue;
+        if (box.offsetParent === null && box.getClientRects().length === 0) continue;
+        if (!NOTES.rowsOf(box).length) continue;
+        return box;
+      }
+      return null;
+    },
+
+    /**
+     * 注入勾选框。行选择器统一用 [data-file-id]，不再用 a.list-group-item：
+     * renderNotes 早就把行改成了 div.list-group-item，旧选择器一个都匹配不到，
+     * 这就是「文件夹」页勾选框整体消失、「全选本页」点了没反应的原因。
+     */
+    decorate(box, barId, scope) {
+      if (!box) return;
+      const bar = NOTES.ensureToolbar(barId, box, scope);
+      NOTES.bindBox(box, scope);
+      NOTES.rowsOf(box).forEach(row => {
+        if (row.querySelector('input.bp-cb')) return;
+        const info = NOTES.rowInfo(row);
         if (!info) return;
         const cb = document.createElement('input');
         cb.type = 'checkbox';
         cb.className = 'bp-cb';
-        cb.style.cssText = 'cursor:pointer;margin-right:8px;flex:0 0 auto;';
+        cb.style.cssText = CB_STYLE + 'margin-right:10px;';
         cb.dataset.fileId = info.fileId;
         cb.dataset.name = info.name;
-        cb.checked = S.notes.has(info.fileId);
-        cb.addEventListener('click', (e) => e.stopPropagation());
-        cb.addEventListener('change', () => {
-          if (cb.checked) S.notes.set(info.fileId, { name: info.name });
-          else S.notes.delete(info.fileId);
-          BP.refreshCounts();
-        });
-        const row = a.querySelector('.d-flex');
-        if (row) row.insertBefore(cb, row.firstChild);
-        else a.insertBefore(cb, a.firstChild);
+        NOTES.markCb(cb, S.notes.has(info.fileId));
+        const inner = row.querySelector('.d-flex');
+        if (row.tagName === 'A' && inner) inner.insertBefore(cb, inner.firstChild);
+        else row.insertBefore(cb, row.firstChild);
       });
+      NOTES.syncBar(bar, box);
       BP.refreshCounts();
     },
 
-    decorateNoteList() {
-      const box = $id('noteList');
-      if (!box) return;
-      const stash = window.__bpLastNotes || [];
-      NOTES.ensureToolbar('bp-bar-notes1', box, 'noteList');
+    decorateNoteList2() {
+      NOTES.decorate($id('noteList2'), 'bp-bar-notes2', 'noteList2');
+    },
 
-      const rows = Array.from(box.querySelectorAll('a.list-group-item'));
-      let idx = -1;
-      rows.forEach(row => {
-        idx++;
-        const note = stash[idx];
-        if (!note || note.type === 0) return;           // 文件夹不参与
-        if (row.querySelector('input.bp-cb')) return;
-        const cb = document.createElement('input');
-        cb.type = 'checkbox';
-        cb.className = 'bp-cb';
-        cb.style.cssText = 'cursor:pointer;margin-right:8px;';
-        cb.dataset.fileId = note.fileId;
-        cb.dataset.name = note.fileName || '';
-        cb.checked = S.notes.has(note.fileId);
-        cb.addEventListener('click', (e) => e.stopPropagation());
-        cb.addEventListener('change', () => {
-          if (cb.checked) S.notes.set(note.fileId, { name: note.fileName || '' });
-          else S.notes.delete(note.fileId);
-          BP.refreshCounts();
-        });
-        row.insertBefore(cb, row.firstChild);
+    decorateNoteList() {
+      NOTES.decorate($id('noteList'), 'bp-bar-notes1', 'noteList');
+    },
+
+    /**
+     * 委托在容器上的点击处理（捕获阶段，先于行自身的打开动作）。
+     * 全程自己接管勾选状态：preventDefault 掉原生切换，再手动落状态，
+     * 这样 Shift 范围 / Ctrl 累加 / 普通单选只有一条代码路径，不会出现双重切换。
+     *
+     *   普通点勾选框   → 只切换这一行，锚点移到本行
+     *   Ctrl/Cmd + 点  → 同上（累加，不影响已选的其它行）
+     *   Shift + 点     → 锚点到本行整段统一置为「本行的目标状态」
+     *   Ctrl/Cmd/Shift + 点行本体 → 按上面的规则选中，并且不打开笔记/不进入文件夹
+     */
+    bindBox(box, scope) {
+      if (box.__bpBound) return;
+      box.__bpBound = true;
+      box.addEventListener('click', (e) => {
+        const target = e.target;
+        if (!target || !target.closest) return;
+        let row = target.closest('[data-file-id], a.a-note');
+        // 点在勾选框上时，closest 会先命中勾选框自己（它也带 data-file-id），要再往上找一行
+        if (row && row.tagName === 'INPUT') row = row.parentElement ? row.parentElement.closest('[data-file-id], a.a-note') : null;
+        if (!row || !box.contains(row)) return;
+        const rows = NOTES.rowsOf(box);
+        const idx = rows.indexOf(row);
+        if (idx < 0) return;
+        const cb = row.querySelector('input.bp-cb');
+        if (!cb) return;
+        const onCb = target === cb;
+        const mod = e.shiftKey || e.ctrlKey || e.metaKey;
+        // 不带修饰键点行本体 = 打开笔记 / 进入文件夹，保持原行为
+        if (!onCb && !mod) return;
+        // 行内除了「打开」按钮还有「移至回收站」等操作按钮，带修饰键点它们时不该改成选中
+        const hitBtn = target.closest ? target.closest('button') : null;
+        if (!onCb && hitBtn && hitBtn !== row.querySelector('button')) return;
+        // 一定要拦住冒泡：否则 a.a-note 的 onclick 会去打开笔记、文件夹行会进目录
+        e.stopPropagation();
+        // 点勾选框时不能 preventDefault —— 浏览器已先把 checked 翻到目标态，
+        // 取消默认行为会把它回滚掉。点行本体时没有默认行为需要保留，照常取消。
+        if (!onCb) e.preventDefault();
+
+        // 目标状态一律由我们自己记录的状态取反得到，不去猜浏览器此刻的 checked：
+        // 真实点击时它已翻好，脚本 dispatchEvent 时它没翻，两种情况都要对。
+        const on = !cb.__bpOn;
+        const anchor = S.noteAnchor[scope];
+        if (e.shiftKey && typeof anchor === 'number' && anchor >= 0 && anchor < rows.length) {
+          NOTES.applyRange(rows, anchor, idx, on);
+        } else {
+          NOTES.applyRow(row, on);
+          S.noteAnchor[scope] = idx;
+        }
+        NOTES.syncBoxes();
+        NOTES.syncBars();
+        BP.refreshCounts();
+      }, true);
+    },
+
+    /** Ctrl/Cmd + A：全选当前可见容器里的本页笔记 */
+    bindKeys() {
+      if (window.__bpKeysBound) return;
+      window.__bpKeysBound = true;
+      document.addEventListener('keydown', (e) => {
+        if (!(e.ctrlKey || e.metaKey) || e.altKey) return;
+        if (String(e.key || '').toLowerCase() !== 'a') return;
+        const t = e.target;
+        if (t && /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName) && t.type !== 'checkbox') return;
+        if (t && t.isContentEditable) return;
+        const box = NOTES.visibleBox();
+        if (!box) return;
+        const rows = NOTES.rowsOf(box);
+        e.preventDefault();
+        rows.forEach(r => NOTES.applyRow(r, true));
+        S.noteAnchor[box.id] = rows.length - 1;
+        NOTES.syncBars();
+        BP.refreshCounts();
       });
-      BP.refreshCounts();
     },
 
     ensureToolbar(id, box, scope) {
       let bar = $id(id);
       if (bar) return bar;
-      bar = makeToolbar(id);
+      // 只有「文件夹」视图有「全选本文件夹」；「全部笔记」视图本身就是全量，不需要
+      bar = makeToolbar(id, { folderAll: scope === 'noteList' });
       box.parentNode.insertBefore(bar, box);
 
       bar.querySelector('.bp-all').addEventListener('change', function () {
         const on = this.checked;
-        box.querySelectorAll('input.bp-cb').forEach(cb => {
-          cb.checked = on;
-          if (on) S.notes.set(cb.dataset.fileId, { name: cb.dataset.name });
-          else S.notes.delete(cb.dataset.fileId);
-        });
+        NOTES.rowsOf(box).forEach(row => NOTES.applyRow(row, on));
+        S.noteAnchor[scope] = -1;
+        NOTES.syncBoxes();
+        NOTES.syncBars();
         BP.refreshCounts();
       });
+
+      const folderBtn = bar.querySelector('.bp-folder-all');
+      if (folderBtn) folderBtn.addEventListener('click', () => NOTES.selectTree(folderBtn, false));
 
       bar.querySelector('.bp-clear').addEventListener('click', () => {
+        S.selectionVersion++;
         S.notes.clear();
-        document.querySelectorAll('#noteList2 input.bp-cb, #noteList input.bp-cb')
-          .forEach(cb => (cb.checked = false));
-        document.querySelectorAll('.bp-bar .bp-all, #bp-bar-notes1 .bp-all, #bp-bar-notes2 .bp-all')
-          .forEach(x => (x.checked = false));
+        S.noteAnchor.noteList = -1;
+        S.noteAnchor.noteList2 = -1;
+        NOTES.syncBoxes();
+        NOTES.syncBars();
         BP.refreshCounts();
       });
 
-      // 全选全部：把所有已加载笔记（type 1/12）一次性纳入
-      bar.querySelector('.bp-all-pages').addEventListener('click', () => {
-        const all = (window.allNotes && window.allNotes.length)
-          ? window.allNotes
-          : (window.__bpLastNotes || []);
-        let n = 0;
-        all.forEach(x => {
-          if (!x || x.type === 0) return;
-          S.notes.set(x.fileId, { name: x.fileName || '' });
-          n++;
-        });
-        if (!n) { alert('列表尚未加载完成'); return; }
-        document.querySelectorAll('#noteList2 input.bp-cb, #noteList input.bp-cb').forEach(cb => {
-          cb.checked = S.notes.has(cb.dataset.fileId);
-        });
-        BP.refreshCounts();
-        Prog.done('已全选 ' + S.notes.size + ' 篇笔记');
-      });
+      const allBtn = bar.querySelector('.bp-all-pages');
+      allBtn.addEventListener('click', () => NOTES.selectTree(allBtn, true));
 
       bar.querySelector('.bp-download').addEventListener('click', () => NOTES.download());
       return bar;
+    },
+
+    // 先读完整棵树再一次性应用；中途失败、清空或换目录时不留下半选状态。
+    async selectTree(btn, global) {
+      if (btn.disabled) return;
+      const parent = String(window._cloudNoteParent ?? '0');
+      const nodes = window._cloudNoteNodes;
+      const version = S.selectionVersion;
+      const label = btn.textContent;
+      const rows = new Map();
+      const add = (x, parentId) => {
+        if (!x || x.fileId == null || !['0', '1', '12'].includes(String(x.type))) return;
+        const id = String(x.fileId);
+        if (!id || rows.has(id) || id === (global ? '0' : parent)) return;
+        rows.set(id, { name: x.fileName || '', type: String(x.type),
+          parentId: String(parentId ?? x.parentId ?? ''), explicit: true });
+      };
+      btn.disabled = true;
+      btn.textContent = '读取中…';
+      try {
+        if (global) {
+          const list = await window.fetchAllCloudNotes({ includeFolders: true });
+          for (const x of list) add(x);
+        }
+        // 部分服务端的 GetAll 只返回笔记，此时从根目录补齐文件夹。
+        if (!global || !Array.from(rows.values()).some(x => x.type === '0')) {
+          if (!global && (window._cloudNoteLoadedParent !== parent || !Array.isArray(nodes))) {
+            throw new Error('请等待当前目录加载成功后重试');
+          }
+          const queue = [global ? '0' : parent];
+          const visited = new Set(queue);
+          for (let i = 0; i < queue.length; i++) {
+            const id = queue[i];
+            const children = !global && i === 0 ? nodes : await window.fetchCloudNotesByParent(id);
+            if (S.selectionVersion !== version || (!global && nodes !== window._cloudNoteNodes)) return;
+            for (const child of children) {
+              if (!child || child.fileId == null) continue;
+              const key = String(child.fileId);
+              if (String(child.type) === '0' && visited.has(key)) continue;
+              add(child, id);
+              if (String(child.type) === '0' && key) {
+                visited.add(key);
+                queue.push(key);
+              }
+            }
+          }
+        }
+        if (S.selectionVersion !== version || (!global && nodes !== window._cloudNoteNodes)) return;
+        if (!rows.size) { alert('没有可勾选的笔记或文件夹'); return; }
+        S.selectionVersion++;
+        let folders = 0;
+        for (const [id, entry] of rows) {
+          if (entry.type === '0') folders++;
+          S.notes.set(id, entry);
+        }
+        NOTES.syncBoxes();
+        NOTES.syncBars();
+        BP.refreshCounts();
+        Prog.done(`已选中 ${folders} 个文件夹、${rows.size - folders} 篇笔记`);
+      } catch (err) {
+        alert('读取笔记列表失败：' + (err.message || String(err)));
+      } finally {
+        btn.disabled = false;
+        btn.textContent = label;
+      }
+    },
+
+    // 全选已逐条记录子项，不再重新展开这些目录，以免重复下载或重新选回取消的笔记。
+    // 单独勾选的目录仍在下载时递归读取，保留 ZIP 内的目录层级。
+    async expandSelection() {
+      const selected = new Map(S.notes);
+      const seen = new Set();
+      const out = [];
+      for (const [id, entry] of selected) {
+        if (entry.type !== '0' || entry.explicit) continue;
+        const queue = [id];
+        for (let i = 0; i < queue.length; i++) {
+          const parent = queue[i];
+          if (seen.has(parent)) continue;
+          seen.add(parent);
+          const children = await window.fetchCloudNotesByParent(parent);
+          for (const child of children) {
+            if (!child || child.fileId == null) continue;
+            const key = String(child.fileId);
+            const type = String(child.type);
+            if (!selected.has(key)) selected.set(key, { name: child.fileName || '', type, parentId: parent });
+            if (type === '0' && !selected.get(key).explicit) queue.push(key);
+          }
+        }
+      }
+      for (const [fileId, entry] of selected) {
+        if (entry.type === '0') continue;
+        const parts = [];
+        const ancestors = new Set();
+        let parent = entry.parentId;
+        while (parent && selected.get(parent)?.type === '0' && !ancestors.has(parent)) {
+          ancestors.add(parent);
+          const folder = selected.get(parent);
+          parts.push(safeName(folder.name));
+          parent = folder.parentId;
+        }
+        out.push({ fileId, name: entry.name, path: parts.reverse().join('/') });
+      }
+      return out;
     },
 
     async download() {
       if (S.busy) { alert('已有批量任务在进行'); return; }
       if (!S.notes.size) { alert('请先勾选笔记'); return; }
 
-      const list = Array.from(S.notes.entries()).map(([fileId, v]) => ({ fileId: fileId, name: v.name }));
       S.busy = true;
-      const zip = new (zipLib())();
-      const failed = [];
-      let totalFiles = 0;
-
+      let list = [];
       try {
+        Prog.show('批量下载 · 云笔记');
+        Prog.set(0, '', '正在展开所选文件夹…');
+        try {
+          list = await NOTES.expandSelection();
+        } catch (e) {
+          alert((e && e.message) || String(e));
+          return;
+        }
+        if (!list.length) { alert('所选内容里没有可下载的笔记'); return; }
+
+        const zip = new (zipLib())();
+        const failed = [];
+        let totalFiles = 0;
+
         Prog.show(`批量下载 · 云笔记（${list.length} 篇）`);
         let doneNotes = 0;
 
@@ -706,7 +958,8 @@
             failed.push({ name: note.name, error: (e && e.message) || String(e) });
             continue;
           }
-          const folder = zip.folder(safeName(note.name) || ('note_' + note.fileId));
+          const base = safeName(note.name) || ('note_' + note.fileId);
+          const folder = zip.folder(note.path ? `${note.path}/${base}` : base);
           let seq = 0;
           const perPage = new Map();
 
@@ -1186,6 +1439,7 @@
     observe('cid_card', () => CHAPTERS.decorate());
 
     hookRenderNotes();
+    NOTES.bindKeys();
     watchChapterSelection();
     CHAPTERS.captureCourseDetail();
     initImageHeal();

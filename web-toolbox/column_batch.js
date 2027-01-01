@@ -17,7 +17,6 @@
  *   用老 host 的 token（navToken，专栏登录拿到的），不是新 host 的 token。
  * ===================================================================== */
 window.ColBatch = (function () {
-    var API_DEFAULT = 'http://sxz.api.zykj.org';
     var DOC_EXT = /\.(pdf|docx?|pptx?|xlsx?|txt|md|csv|zip|rar|7z|mp4|mp3|wav|png|jpe?g|gif|webp|svg)(\?|#|$)/i;
     var MAX_PAGES = 300;      // 单个专栏最多取多少页
     var POOL = 4;             // 并发下载数
@@ -54,23 +53,12 @@ window.ColBatch = (function () {
         pre.textContent = lines.join('\n');
     }
 
-    function apiBase() {
-        var stored = localStorage.getItem('navApiHost');
-        if (stored && /^https?:\/\//.test(stored)) return stored.replace(/\/+$/, '');
-        var code = localStorage.getItem('colSchool') || 'sxz';
-        return 'http://' + String(code).trim() + '.api.zykj.org';
-    }
-
-    function token() {
-        return localStorage.getItem('navToken') || '';
-    }
-
     async function call(path, params) {
-        // 传以 /api/ 开头的完整路径时不再补 appWebSite 前缀（用于官方客户端的
-        // AppWebSite/* 端点，注意大小写与旧端点不同）。现有调用都是普通端点名，行为不变。
+        var session = window.navColumnSession();
+        if (!session) throw new Error('没有当前学校的专栏凭据，请重新登录专栏。');
         var url = /^\/api\//i.test(path)
-            ? apiBase() + path
-            : apiBase() + '/api/services/app/appWebSite/' + path;
+            ? session.host + path
+            : session.host + '/api/services/app/appWebSite/' + path;
         if (params && Object.keys(params).length) {
             url += (url.indexOf('?') >= 0 ? '&' : '?') +
                 Object.keys(params).map(function (k) {
@@ -79,7 +67,7 @@ window.ColBatch = (function () {
         }
         var res = await fetch(url, {
             headers: {
-                'Authorization': 'Bearer ' + token(),
+                'Authorization': 'Bearer ' + session.token,
                 'Accept': 'application/json'
             }
         });
@@ -230,7 +218,7 @@ window.ColBatch = (function () {
     }
 
     async function run() {
-        if (!token()) { msg('先点上面的「专栏登录」拿到专栏 token', 'text-danger'); return; }
+        if (!window.navColumnSession()?.token) { msg('先点上面的「专栏登录」拿到专栏 token', 'text-danger'); return; }
         var btn = $('col_batch_btn');
         if (btn) btn.disabled = true;
         var trace = [];
@@ -335,7 +323,7 @@ window.ColBatch = (function () {
 
     // 只看不下载：把取到的结构与字段名打出来，便于定位
     async function diag() {
-        if (!token()) { msg('先点「专栏登录」', 'text-danger'); return; }
+        if (!window.navColumnSession()?.token) { msg('先点「专栏登录」', 'text-danger'); return; }
         var trace = [];
         var cols = await collectColumns(trace);
         trace.push('专栏数 = ' + cols.length);
